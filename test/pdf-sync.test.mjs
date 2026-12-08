@@ -337,6 +337,29 @@ test('profile lock excludes a second writer until the first writer finishes', as
   await withSync(f.profile.directory, () => assert(true));
 });
 
+test('profile lock from a crashed process is replaced, a live or unknown owner still blocks', async context => {
+  const f = fixture(context);
+  const lock = join(f.profile.directory, 'lock');
+  const leaveLock = owner => {
+    mkdirSync(lock, { mode: 0o700 });
+    if (owner !== undefined) writeFileSync(join(lock, 'owner.json'), JSON.stringify(owner));
+  };
+  const finished = execFileSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+  leaveLock({ pid: Number(finished), started: '2026-11-29T14:15:38.114Z' });
+  let ran = false;
+  await withSync(f.profile.directory, () => { ran = true; });
+  assert.equal(ran, true);
+  assert.equal(existsSync(lock), false);
+  assert.deepEqual(readdirSync(f.profile.directory).filter(name => name.startsWith('lock')), []);
+
+  leaveLock({ pid: process.pid, started: new Date().toISOString() });
+  await assert.rejects(withSync(f.profile.directory, () => {}), /Another sync/);
+  rmSync(lock, { recursive: true });
+
+  leaveLock(undefined);
+  await assert.rejects(withSync(f.profile.directory, () => {}), /Another sync/);
+});
+
 test('pending imports prevent duplicate requests and require a new ID and exact PDF background', context => {
   const f = fixture(context); f.documents([]);
   assert.equal(startPDFImport(f.profile, f.path, f.dependencies).unattended, false);
