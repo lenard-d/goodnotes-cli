@@ -1,0 +1,8 @@
+{
+  "document": "/My notebook",
+  "operations": [
+    { "action": "create", "background": 1, "key": "new" },
+    { "action": "label", "page": "@new", "value": "Extra notes" },
+    { "action": "rotate", "page": "@new", "degrees": 90 }
+  ]
+}

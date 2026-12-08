@@ -1,0 +1,7 @@
+{
+  "document": "/My notebook",
+  "operations": [
+    { "action": "create", "key": "intro", "page": 1, "title": "Introduction" },
+    { "action": "create", "page": 2, "title": "Details", "parent": "@intro" }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "root": "REPLACE_WITH_ROOT_UUID",
+  "operations": [
+    { "action": "create-folder", "key": "test", "name": "Terminal test" },
+    { "action": "create-folder", "key": "central", "name": "Exercises", "parent": "@test" },
+    { "action": "style", "item": "@central", "color": "orange", "symbol": "compass" },
+    { "action": "favorite", "item": "@central", "value": true }
+  ]
+}

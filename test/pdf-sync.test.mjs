@@ -1,0 +1,447 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { bindPDF, planPDFSync, reconcilePDFImports, relinkPDF, runPDFSync, startPDFImport } from '../lib/pdf-sync.mjs';
+import { digest, fileHash, pdfValidator } from '../lib/sync-files.mjs';
+import { initSync, loadSync, saveSync, withSync } from '../lib/sync-store.mjs';
+import { fetchPDFBackups, readConnection } from '../lib/sync-webdav.mjs';
+import { discoverPDFs } from '../lib/sync-discovery.mjs';
+
+const parentId = '11111111-1111-4111-8111-111111111111';
+const rootId = '22222222-2222-4222-8222-222222222222';
+const documentId = '33333333-3333-4333-8333-333333333333';
+const otherId = '44444444-4444-4444-8444-444444444444';
+const toolDirectory = mkdtempSync(join(tmpdir(), 'goodnotes-sync-pdf-tool-'));
+after(() => rmSync(toolDirectory, { recursive: true, force: true }));
+const validate = pdfValidator(toolDirectory);
+
+function pdf(text) {
+  const stream = `BT /F1 14 Tf 30 60 Td (${text}) Tj ET\n`;
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}endstream`,
+  ];
+  let body = '%PDF-1.4\n';
+  const offsets = objects.map((object, index) => {
+    const offset = Buffer.byteLength(body);
+    body += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    return offset;
+  });
+  const xref = Buffer.byteLength(body);
+  body += `xref\n0 6\n0000000000 65535 f \n${offsets.map(offset => String(offset).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(body);
+}
+
+const original = pdf('Lecture original');
+const annotated = pdf('Lecture with handwritten notes flattened');
+const erased = pdf('Lecture after erasing handwriting');
+
+function fixture(context) {
+  const directory = mkdtempSync(join(tmpdir(), 'goodnotes-pdf-sync-'));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const vault = join(directory, 'vault'), inbox = join(directory, 'inbox');
+  mkdirSync(join(vault, 'BIO'), { recursive: true }); mkdirSync(inbox);
+  const path = 'BIO/Script.pdf', target = join(vault, path), backup = 'Courses/BIO/Script.pdf';
+  writeFileSync(target, original);
+  const git = (...args) => execFileSync('git', ['-C', vault, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+  git('init', '--quiet'); git('config', 'user.name', 'Sync test'); git('config', 'user.email', 'sync@example.invalid');
+  const commit = () => { git('add', '--', path); git('commit', '--quiet', '-m', 'Save PDF'); };
+  commit();
+  const parent = { kind: 'folder', id: parentId, rootId, path: '/Courses/BIO' };
+  const profile = initSync(join(directory, 'state'), { vault, inbox, scope: 'BIO' }, parent);
+  let now = 1000;
+  let documents = [{ id: documentId, rootId, parentId, state: 'active', kind: 'document', documentType: 0,
+    passwordProtected: false, pageCount: 1, path: '/Courses/BIO/Script', name: 'Script', backgroundHash: digest(original) }];
+  let openCount = 0;
+  const dependencies = { validate, now: () => now, checkParent() {},
+    document: id => documents.find(document => document.id === id) ?? { id, state: 'unavailable' },
+    folder: () => parent, documents: () => documents, descendants: () => documents,
+    requestImport: () => { openCount++; },
+  };
+  const link = () => bindPDF(profile, { path, documentId, backup }, dependencies);
+  const upload = bytes => { mkdirSync(join(inbox, 'Courses/BIO'), { recursive: true }); writeFileSync(join(inbox, backup), bytes); };
+  return { profile, dependencies, link, upload, path, target, backup, git, commit,
+    advance: () => { now += 10001; },
+    documents: value => { if (value) documents = value; return documents; },
+    openCount: () => openCount,
+  };
+}
+
+test('discovery links exact sources by folder path and does not duplicate bindings', context => {
+  const f = fixture(context);
+  assert.equal(discoverPDFs(f.profile, f.dependencies)[0].action, 'linked');
+  assert.deepEqual(discoverPDFs(f.profile, f.dependencies), []);
+  assert.equal(loadSync(f.profile.directory).state.bindings[0].documentId, documentId);
+});
+
+test('discovery keeps different revisions and ambiguous paths', context => {
+  const f = fixture(context);
+  writeFileSync(f.target, annotated);
+  assert.match(discoverPDFs(f.profile, f.dependencies)[0].reason, /different revision/);
+  writeFileSync(f.target, original);
+  f.documents().push({ ...f.documents()[0], id: otherId });
+  assert(discoverPDFs(f.profile, f.dependencies).every(entry => entry.action === 'discovery-hold'));
+  assert.equal(f.profile.state.bindings.length, 0);
+});
+
+test('discovery accepts identical backup bytes and keeps existing deletion records', context => {
+  const f = fixture(context); writeFileSync(f.target, annotated); f.upload(annotated);
+  assert.equal(discoverPDFs(f.profile, f.dependencies)[0].action, 'linked');
+  f.profile.state.bindings[0].status = 'deleted';
+  assert.deepEqual(discoverPDFs(f.profile, f.dependencies), []);
+});
+
+test('discovery does not recreate a missing tracked PDF', context => {
+  const f = fixture(context); rmSync(f.target);
+  assert.match(discoverPDFs(f.profile, f.dependencies)[0].reason, /tracked by Git/);
+  assert.equal(f.profile.state.bindings.length, 0);
+});
+
+function newDocument(f) {
+  Object.assign(f.documents()[0], { name: 'New', path: '/Courses/BIO/Notes/New' });
+  const path = 'BIO/Notes/New.pdf', backup = 'Courses/BIO/Notes/New.pdf';
+  const target = join(f.profile.state.vault, path);
+  mkdirSync(join(f.profile.state.inbox, 'Courses/BIO/Notes'), { recursive: true });
+  writeFileSync(join(f.profile.state.inbox, backup), annotated);
+  return { path, backup, target };
+}
+
+test('creates a Goodnotes-only PDF after two stable observations and then requires Git recovery', context => {
+  const f = fixture(context), n = newDocument(f);
+  assert.equal(discoverPDFs(f.profile, f.dependencies)[0].action, 'registered-new');
+  assert.equal(loadSync(f.profile.directory).state.bindings[0].status, 'new');
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'waiting-stable');
+  assert(!existsSync(n.target));
+  f.advance();
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'created');
+  assert.equal(fileHash(n.target), digest(annotated));
+  assert.equal(loadSync(f.profile.directory).state.bindings[0].status, 'active');
+  writeFileSync(join(f.profile.state.inbox, n.backup), erased);
+  runPDFSync(f.profile, f.dependencies); f.advance();
+  assert.match(runPDFSync(f.profile, f.dependencies).entries[0].reason, /Git to commit/);
+});
+
+test('never replaces a local PDF that appears after new-document registration', context => {
+  const f = fixture(context), n = newDocument(f);
+  discoverPDFs(f.profile, f.dependencies);
+  runPDFSync(f.profile, f.dependencies); f.advance();
+  mkdirSync(join(f.profile.state.vault, 'BIO/Notes')); writeFileSync(n.target, original);
+  assert.match(runPDFSync(f.profile, f.dependencies).entries[0].reason, /changed outside/);
+  assert.equal(fileHash(n.target), digest(original));
+});
+
+test('recovers a new publication after interruption without creating a second file', context => {
+  const f = fixture(context), n = newDocument(f);
+  discoverPDFs(f.profile, f.dependencies); runPDFSync(f.profile, f.dependencies);
+  f.profile.state.pending = { operation: 'create', documentId, before: null, after: digest(annotated), recovery: null };
+  saveSync(f.profile.directory, f.profile.state);
+  const reloaded = loadSync(f.profile.directory);
+  assert.equal(runPDFSync(reloaded, f.dependencies).entries[0].action, 'created');
+  reloaded.state.pending = { operation: 'create', documentId, before: null, after: digest(annotated), recovery: null };
+  saveSync(reloaded.directory, reloaded.state);
+  assert.equal(runPDFSync(loadSync(reloaded.directory), f.dependencies).entries[0].action, 'created');
+  assert.deepEqual(readdirSync(join(f.profile.state.vault, 'BIO/Notes')), ['New.pdf']);
+});
+
+test('new Goodnotes PDFs wait for a valid current backup and matching page count', context => {
+  const f = fixture(context), n = newDocument(f);
+  discoverPDFs(f.profile, f.dependencies);
+  f.dependencies.availableBackups = new Set();
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'waiting-backup');
+  f.dependencies.availableBackups.add(n.path);
+  f.documents()[0].pageCount = 2;
+  assert.match(runPDFSync(f.profile, f.dependencies).entries[0].reason, /page count differs/);
+  assert(!existsSync(n.target));
+});
+
+test('fetch downloads new-document backups with at most four requests at once', async context => {
+  const f = fixture(context);
+  f.documents(Array.from({ length: 6 }, (_, index) => ({ ...f.documents()[0],
+    id: `33333333-3333-4333-8333-${String(index).padStart(12, '0')}`, name: `New${index}`, path: `/Courses/BIO/New${index}` })));
+  discoverPDFs(f.profile, f.dependencies);
+  let active = 0, peak = 0;
+  const connection = { server: new URL('https://example.invalid/'), username: 'user', password: 'secret', destination: 'Goodnotes' };
+  const results = await fetchPDFBackups(f.profile, connection, { validate, request: async () => {
+    active++; peak = Math.max(peak, active);
+    await new Promise(resolve => setTimeout(resolve, 5)); active--;
+    return new Response(annotated);
+  } });
+  assert.equal(peak, 4);
+  assert.equal(results.length, 6);
+  assert(results.every(entry => entry.action === 'downloaded'));
+  assert.deepEqual(results.map(entry => entry.path), f.profile.state.bindings.map(binding => binding.path));
+});
+
+test('links an exact source after Goodnotes adds a note page', context => {
+  const f = fixture(context);
+  f.documents()[0].pageCount = 2;
+  assert.equal(f.link().hash, digest(original));
+});
+
+test('links an exact source among several Goodnotes backgrounds', context => {
+  const f = fixture(context);
+  Object.assign(f.documents()[0], { pageCount: 2, backgroundHash: null, backgroundHashes: [digest(annotated), digest(original)] });
+  assert.equal(f.link().hash, digest(original));
+});
+
+test('holds a different local revision when page counts differ', context => {
+  const f = fixture(context);
+  Object.assign(f.documents()[0], { pageCount: 2, backgroundHash: digest(annotated), backgroundHashes: [digest(annotated)] });
+  assert.throws(f.link, /not an exact Goodnotes source/);
+  assert.equal(f.profile.state.bindings.length, 0);
+});
+
+test('explicit Goodnotes ownership accepts a reviewed revision with exact Git recovery', context => {
+  const f = fixture(context); f.documents()[0].pageCount = 2;
+  f.documents()[0].backgroundHash = digest(annotated);
+  const binding = bindPDF(f.profile, { path: f.path, documentId, backup: f.backup, acceptGoodnotes: true }, f.dependencies);
+  assert.equal(binding.initialRecovery.sha256, digest(original));
+  assert.deepEqual(f.git('show', `${binding.initialRecovery.head}:${f.path}`), original);
+});
+
+test('explicit Goodnotes ownership cannot accept an uncommitted local revision', context => {
+  const f = fixture(context); writeFileSync(f.target, annotated);
+  assert.throws(() => bindPDF(f.profile, { path: f.path, documentId, backup: f.backup, acceptGoodnotes: true }, f.dependencies), /Git to commit/);
+  assert.equal(f.profile.state.bindings.length, 0);
+});
+
+test('a reviewed invalid local PDF can be repaired only after Git saves its exact bytes', context => {
+  const f = fixture(context); writeFileSync(f.target, 'Old HTML download saved as PDF'); f.commit();
+  bindPDF(f.profile, { path: f.path, documentId, backup: f.backup, acceptGoodnotes: true }, f.dependencies);
+  f.upload(annotated); runPDFSync(f.profile, f.dependencies); f.advance(); runPDFSync(f.profile, f.dependencies);
+  assert.equal(fileHash(f.target), digest(annotated));
+  assert.equal(f.git('show', `HEAD:${f.path}`).toString(), 'Old HTML download saved as PDF');
+});
+
+test('publishes stable PDFs to the same file and recovers the previous bytes from Git', context => {
+  const f = fixture(context); f.link(); f.upload(annotated);
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'waiting-stable');
+  assert.equal(fileHash(f.target), digest(original));
+  f.advance();
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'published');
+  assert.equal(fileHash(f.target), digest(annotated));
+  assert.deepEqual(f.git('show', `HEAD:${f.path}`), original);
+  assert.deepEqual(readdirSync(join(f.profile.state.vault, 'BIO')), ['Script.pdf']);
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'unchanged');
+  assert.equal(f.openCount(), 0);
+  f.commit(); f.upload(erased);
+  runPDFSync(f.profile, f.dependencies); f.advance(); runPDFSync(f.profile, f.dependencies);
+  assert.equal(fileHash(f.target), digest(erased));
+  assert.deepEqual(f.git('show', `HEAD:${f.path}`), annotated);
+});
+
+test('holds an external Mac edit and an uncommitted managed PDF', context => {
+  const f = fixture(context); f.link(); f.upload(annotated);
+  writeFileSync(f.target, erased);
+  assert.match(runPDFSync(f.profile, f.dependencies).entries[0].reason, /changed outside/);
+  assert.equal(fileHash(f.target), digest(erased));
+  writeFileSync(f.target, original);
+  runPDFSync(f.profile, f.dependencies); f.advance(); runPDFSync(f.profile, f.dependencies);
+  f.upload(erased); runPDFSync(f.profile, f.dependencies); f.advance();
+  assert.match(runPDFSync(f.profile, f.dependencies).entries[0].reason, /Git to commit/);
+  assert.equal(fileHash(f.target), digest(annotated));
+});
+
+test('requires an exact committed version before deletion and keeps a tombstone', context => {
+  const f = fixture(context); f.link(); f.upload(annotated);
+  f.documents()[0].state = 'deleted';
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'waiting-stable');
+  f.advance();
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'deleted');
+  assert(!existsSync(f.target));
+  assert.deepEqual(f.git('show', `HEAD:${f.path}`), original);
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'deleted');
+  assert(!existsSync(f.target));
+  f.documents()[0].state = 'active'; writeFileSync(f.target, original);
+  assert.equal(planPDFSync(f.profile, f.dependencies).entries[0].action, 'deleted');
+  relinkPDF(f.profile, { path: f.path, documentId, backup: f.backup }, f.dependencies);
+  assert.equal(f.profile.state.bindings[0].status, 'active');
+});
+
+test('missing documents, changed roots, unavailable parents, and moved documents cannot delete PDFs', context => {
+  const f = fixture(context); f.link();
+  f.documents([]);
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'hold');
+  f.documents([{ id: documentId, rootId: otherId, state: 'deleted' }]);
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'hold');
+  f.dependencies.checkParent = () => { throw new Error('Parent unavailable'); };
+  assert.throws(() => runPDFSync(f.profile, f.dependencies), /Parent unavailable/);
+  assert.equal(fileHash(f.target), digest(original));
+});
+
+test('rejects invalid or wrong-page-count backups and holds renamed documents', context => {
+  const f = fixture(context); f.link(); f.upload(Buffer.from('partial upload'));
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'hold');
+  f.upload(annotated); f.documents()[0].pageCount = 2;
+  assert.match(runPDFSync(f.profile, f.dependencies).entries[0].reason, /page count/);
+  f.documents()[0].path = '/Courses/BIO/Renamed';
+  assert.match(runPDFSync(f.profile, f.dependencies).entries[0].reason, /renamed or moved/);
+  assert.equal(fileHash(f.target), digest(original));
+});
+
+test('does not publish an old mirror when the current server download fails', context => {
+  const f = fixture(context); f.link(); f.upload(annotated);
+  runPDFSync(f.profile, f.dependencies); f.advance();
+  f.dependencies.availableBackups = new Set();
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'waiting-backup');
+  assert.equal(fileHash(f.target), digest(original));
+});
+
+test('recovers publication interrupted before or after the file replacement', context => {
+  const f = fixture(context); f.link(); f.upload(annotated);
+  runPDFSync(f.profile, f.dependencies); f.advance();
+  let calls = 0;
+  const check = f.dependencies.checkParent;
+  f.dependencies.checkParent = () => { if (++calls === 3) throw new Error('Simulated interruption'); };
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'hold');
+  assert(f.profile.state.pending);
+  f.dependencies.checkParent = check;
+  const pending = structuredClone(f.profile.state.pending);
+  assert.equal(runPDFSync(loadSync(f.profile.directory), f.dependencies).entries[0].action, 'published');
+  assert.equal(fileHash(f.target), digest(annotated));
+  f.profile.state.pending = pending; saveSync(f.profile.directory, f.profile.state);
+  const recovered = loadSync(f.profile.directory);
+  assert.equal(runPDFSync(recovered, f.dependencies).entries[0].action, 'published');
+  assert.equal(recovered.state.pending, undefined);
+});
+
+test('checks Git index changes and never commits or stages on behalf of sync', context => {
+  const f = fixture(context); f.link(); f.upload(annotated);
+  writeFileSync(f.target, erased); f.git('add', '--', f.path); writeFileSync(f.target, original);
+  runPDFSync(f.profile, f.dependencies); f.advance();
+  assert.match(runPDFSync(f.profile, f.dependencies).entries[0].reason, /staged changes/);
+  assert.equal(fileHash(f.target), digest(original));
+});
+
+test('rejects symlinks, path traversal, overlapping roots, and duplicate bindings', context => {
+  const f = fixture(context); f.link();
+  assert.throws(f.link, /already linked/);
+  assert.throws(() => bindPDF(f.profile, { path: '../outside.pdf', documentId, backup: 'x.pdf' }, f.dependencies), /relative path/);
+  symlinkSync(f.target, join(f.profile.state.vault, 'BIO/link.pdf'));
+  assert.throws(() => planPDFSync(f.profile, f.dependencies), /symbolic link/);
+  assert.throws(() => initSync(join(f.profile.state.vault, 'state'), f.profile.state,
+    { kind: 'folder', id: parentId, rootId }), /separate directories/);
+});
+
+test('profile lock excludes a second writer until the first writer finishes', async context => {
+  const f = fixture(context);
+  await withSync(f.profile.directory, async () => {
+    await assert.rejects(withSync(f.profile.directory, () => {}), /Another sync/);
+  });
+  await withSync(f.profile.directory, () => assert(true));
+});
+
+test('pending imports prevent duplicate requests and require a new ID and exact PDF background', context => {
+  const f = fixture(context); f.documents([]);
+  assert.equal(startPDFImport(f.profile, f.path, f.dependencies).unattended, false);
+  assert.equal(f.openCount(), 1);
+  assert.throws(() => startPDFImport(f.profile, f.path, f.dependencies), /pending import/);
+  f.documents([{ id: otherId, rootId, parentId, state: 'active', kind: 'document', documentType: 0,
+    name: 'Script', path: '/Courses/BIO/Script', pageCount: 1, backgroundHash: digest(annotated) }]);
+  assert.equal(reconcilePDFImports(f.profile, f.dependencies)[0].action, 'waiting-import-confirmation');
+  f.documents()[0].backgroundHash = digest(original);
+  assert.equal(reconcilePDFImports(f.profile, f.dependencies)[0].action, 'import-verified');
+  assert.equal(loadSync(f.profile.directory).state.imports.length, 0);
+  assert.equal(f.profile.state.bindings[0].documentId, otherId);
+});
+
+test('matching existing notebooks and uncertain delivery are never blindly imported again', context => {
+  const f = fixture(context);
+  assert.throws(() => startPDFImport(f.profile, f.path, f.dependencies), /already exists/);
+  f.documents([]);
+  f.dependencies.requestImport = () => { throw new Error('Delivery uncertain'); };
+  assert.throws(() => startPDFImport(f.profile, f.path, f.dependencies), /Delivery uncertain/);
+  assert.equal(loadSync(f.profile.directory).state.imports[0].status, 'delivery-uncertain');
+  assert.throws(() => startPDFImport(f.profile, f.path, f.dependencies), /pending import/);
+});
+
+test('WebDAV transfer encodes names, checks PDF bytes, and never leaks credentials in errors', async context => {
+  const f = fixture(context); f.link();
+  const connection = { server: new URL('https://example.invalid/'), username: 'goodnotes', password: 'private-test-secret', destination: 'Goodnotes' };
+  const request = async (url, options) => {
+    assert.equal(url.pathname, '/Goodnotes/Courses/BIO/Script.pdf');
+    assert.equal(options.redirect, 'error');
+    return new Response(annotated, { status: 200, headers: { 'content-length': String(annotated.length) } });
+  };
+  const result = await fetchPDFBackups(f.profile, connection, { validate, request });
+  assert.equal(result[0].action, 'downloaded');
+  assert.equal(fileHash(join(f.profile.state.inbox, f.backup)), digest(annotated));
+  const failed = await fetchPDFBackups(f.profile, connection, { validate, request: () => { throw new Error(connection.password); } });
+  assert.equal(failed[0].action, 'waiting-server');
+  assert(!JSON.stringify(failed).includes(connection.password));
+  const invalid = await fetchPDFBackups(f.profile, connection, { validate, request: async () => new Response('bad PDF') });
+  assert.equal(invalid[0].action, 'invalid-backup');
+  assert.equal(fileHash(join(f.profile.state.inbox, f.backup)), digest(annotated));
+  const missing = await fetchPDFBackups(f.profile, connection, { validate, request: async () => new Response(null, { status: 404 }) });
+  assert.equal(missing[0].action, 'waiting-backup');
+});
+
+test('reuses a verified mirror on HTTP 304 and persists its server tag', async context => {
+  const f = fixture(context); f.link();
+  const connection = { server: new URL('https://example.invalid/'), username: 'user', password: 'secret', destination: 'Goodnotes' };
+  await fetchPDFBackups(f.profile, connection, { validate,
+    request: async () => new Response(annotated, { headers: { etag: '"version-one"' } }) });
+  const reloaded = loadSync(f.profile.directory);
+  assert.deepEqual(reloaded.state.bindings[0].remote, { etag: '"version-one"', hash: digest(annotated) });
+  const result = await fetchPDFBackups(reloaded, connection, { validate, request: async (_url, options) => {
+    assert.equal(options.headers['If-None-Match'], '"version-one"');
+    return new Response(null, { status: 304 });
+  } });
+  assert.equal(result[0].cached, true);
+  assert.equal(result[0].sha256, digest(annotated));
+});
+
+test('downloads a changed server version after a conditional request', async context => {
+  const f = fixture(context); f.link(); f.upload(annotated);
+  f.profile.state.bindings[0].remote = { etag: '"old"', hash: digest(annotated) };
+  const connection = { server: new URL('https://example.invalid/'), username: 'user', password: 'secret', destination: 'Goodnotes' };
+  const result = await fetchPDFBackups(f.profile, connection, { validate, request: async (_url, options) => {
+    assert.equal(options.headers['If-None-Match'], '"old"');
+    return new Response(erased, { headers: { etag: '"new"' } });
+  } });
+  assert.equal(result[0].sha256, digest(erased));
+  assert.equal(fileHash(join(f.profile.state.inbox, f.backup)), digest(erased));
+  assert.equal(loadSync(f.profile.directory).state.bindings[0].remote.etag, '"new"');
+});
+
+test('refuses HTTP 304 when the mirror is missing or altered', async context => {
+  const f = fixture(context); f.link();
+  f.profile.state.bindings[0].remote = { etag: '"old"', hash: digest(annotated) };
+  const connection = { server: new URL('https://example.invalid/'), username: 'user', password: 'secret', destination: 'Goodnotes' };
+  const request = async (_url, options) => {
+    assert.equal(options.headers['If-None-Match'], undefined);
+    return new Response(null, { status: 304 });
+  };
+  assert.equal((await fetchPDFBackups(f.profile, connection, { validate, request }))[0].action, 'webdav-error');
+  f.upload(erased);
+  assert.equal((await fetchPDFBackups(f.profile, connection, { validate, request }))[0].action, 'webdav-error');
+  assert.equal(fileHash(join(f.profile.state.inbox, f.backup)), digest(erased));
+});
+
+test('refuses a mirror changed while a conditional request is in progress', async context => {
+  const f = fixture(context); f.link(); f.upload(annotated);
+  f.profile.state.bindings[0].remote = { etag: '"old"', hash: digest(annotated) };
+  const connection = { server: new URL('https://example.invalid/'), username: 'user', password: 'secret', destination: 'Goodnotes' };
+  const result = await fetchPDFBackups(f.profile, connection, { validate, request: async () => {
+    f.upload(erased);
+    return new Response(null, { status: 304 });
+  } });
+  assert.equal(result[0].action, 'invalid-backup');
+});
+
+test('connection file must be private and use HTTPS without URL credentials', context => {
+  const f = fixture(context);
+  const path = join(f.profile.directory, 'connection.json');
+  const connection = { server: 'https://example.invalid/', username: 'user', password: 'secret', destination: 'Goodnotes' };
+  writeFileSync(path, JSON.stringify(connection), { mode: 0o600 });
+  assert.equal(readConnection(path).server.protocol, 'https:');
+  chmodSync(path, 0o644); assert.throws(() => readConnection(path), /private file/);
+  chmodSync(path, 0o600); connection.server = 'http://example.invalid/'; writeFileSync(path, JSON.stringify(connection));
+  assert.throws(() => readConnection(path), /HTTPS/);
+});
