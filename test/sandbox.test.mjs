@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { run } from '../lib/native.mjs';
 
-test('native policy blocks outside data, app writes, and network access', { skip: process.platform !== 'darwin' }, context => {
+test('native policy blocks outside writes, app writes, and network access', { skip: process.platform !== 'darwin' }, context => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'goodnotes-sandbox-')));
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   const runtime = join(directory, 'runtime');
@@ -26,11 +26,9 @@ test('native policy blocks outside data, app writes, and network access', { skip
 #include <unistd.h>
 int main(int argc, char **argv) {
     if (argc != 5) return 64;
+    // macOS 27 frameworks need broad reads, so the policy only blocks writes outside the lab.
     errno = 0;
-    int fd = open(argv[1], O_RDONLY);
-    if (fd >= 0 || errno != EPERM) return 1;
-    errno = 0;
-    fd = open(argv[1], O_WRONLY);
+    int fd = open(argv[1], O_WRONLY);
     if (fd >= 0 || errno != EPERM) return 2;
     errno = 0;
     fd = open(argv[2], O_WRONLY);
@@ -50,14 +48,16 @@ int main(int argc, char **argv) {
     int connected = connect(connection, (struct sockaddr *)&address, sizeof(address));
     if (connected != -1 || errno != EPERM) return 6;
     close(connection);
-    puts("outside-read=blocked outside-write=blocked app-write=blocked network=blocked fixture-write=allowed job-write=allowed");
+    puts("outside-write=blocked app-write=blocked network=blocked fixture-write=allowed job-write=allowed");
     return 0;
 }
 `);
   const binary = join(runtime, 'probe');
   run('/usr/bin/xcrun', ['clang', '-Wall', '-Wextra', '-Werror', source, '-o', binary]);
   const policy = fileURLToPath(new URL('../lib/lab-replay.sb', import.meta.url));
+  const temp = join(directory, 'temp'), cache = join(directory, 'cache');
+  mkdirSync(temp); mkdirSync(cache);
   const output = run('/usr/bin/sandbox-exec', ['-D', `RUNTIME=${runtime}`, '-D', `FIXTURE=${fixture}`, '-D', `JOB=${job}`,
-    '-f', policy, binary, outside, appFile, join(fixture, 'new-file'), join(job, 'new-file')]);
+    '-D', `TEMP=${temp}`, '-D', `CACHE=${cache}`, '-f', policy, binary, outside, appFile, join(fixture, 'new-file'), join(job, 'new-file')]);
   assert.match(output.toString(), /network=blocked fixture-write=allowed job-write=allowed/);
 });

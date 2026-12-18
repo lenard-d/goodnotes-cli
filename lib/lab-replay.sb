@@ -13,6 +13,14 @@
  (subpath "/private/var/db/dyld")
  (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))
 (allow file-write* (subpath (param "FIXTURE")) (subpath (param "JOB")) (literal "/dev/null"))
+; macOS 27: CoreImage, Metal and the library UI need broad reads, system services and the
+; per-user temp and cache folders. Writes stay limited to the lab, the job and those folders.
+(allow file-read*)
+(allow mach-lookup)
+(allow iokit-open)
+(allow ipc-posix-shm*)
+(allow user-preference-read)
+(allow file-write* (subpath (param "TEMP")) (subpath (param "CACHE")))
 (deny network*)
 (allow mach-lookup
  (global-name "com.apple.CoreServices.coreservicesd")
