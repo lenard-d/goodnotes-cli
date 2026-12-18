@@ -30,3 +30,19 @@ test('moves polygon points into the stored bounds', () => {
 test('rejects a shape without geometry', () => {
   assert.throws(() => decodeShape(fill), /Unsupported shape/);
 });
+
+test('decodes a straight line as a stroke', async () => {
+  const { decodeLine } = await import('../lib/shapes.mjs');
+  const varint = value => value < 128 ? [value] : [(value & 127) | 128, value >> 7];
+  const f32b = (number, value) => { const b = Buffer.alloc(4); b.writeFloatLE(value); return Buffer.concat([Buffer.from(varint((number << 3) | 5)), b]); };
+  const m = (number, ...parts) => { const body = Buffer.concat(parts); return Buffer.concat([Buffer.from([...varint((number << 3) | 2), body.length]), body]); };
+  const point = (number, x, y) => m(number, m(1, f32b(1, x), f32b(2, y)));
+  const line = decodeLine(Buffer.concat([
+    m(20, point(1, 0, 0), point(3, 10, 20)),
+    m(32, f32b(1, 3), m(3, m(1, f32b(1, 1), f32b(4, 1)))),
+  ]));
+  assert.deepEqual(line.paths[0].start, [0, 0]);
+  assert.deepEqual(line.paths[0].curves[0].end, [10, 20]);
+  assert.equal(line.width, 3);
+  assert.deepEqual(line.color, [1, 0, 0, 1]);
+});

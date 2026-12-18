@@ -26,6 +26,7 @@ struct Slide: Decodable {
     let background: Int
     let width: CGFloat
     let height: CGFloat
+    let rotation: Int?  // quarter turns clockwise that Goodnotes applies when it shows the page
     let elements: [Element]
 }
 
@@ -245,8 +246,19 @@ for slide in slides {
     let crop = page.getBoxRect(.cropBox)
     let turned = page.rotationAngle % 180 != 0
     var box = CGRect(x: 0, y: 0, width: turned ? crop.height : crop.width, height: turned ? crop.width : crop.height)
-    let pageBox = NSData(bytes: &box, length: MemoryLayout<CGRect>.size)
+    // A page turned in Goodnotes keeps background and notes in unturned coordinates.
+    // The output page gets the shown size, and everything is drawn turned.
+    let quarter = ((slide.rotation ?? 0) % 4 + 4) % 4
+    var shown = quarter % 2 == 0 ? box : CGRect(x: 0, y: 0, width: box.height, height: box.width)
+    let pageBox = NSData(bytes: &shown, length: MemoryLayout<CGRect>.size)
     pdf.beginPDFPage([kCGPDFContextMediaBox: pageBox] as CFDictionary)
+    pdf.saveGState()
+    switch quarter {
+    case 1: pdf.translateBy(x: 0, y: box.width); pdf.rotate(by: -.pi / 2)
+    case 2: pdf.translateBy(x: box.width, y: box.height); pdf.rotate(by: .pi)
+    case 3: pdf.translateBy(x: box.height, y: 0); pdf.rotate(by: .pi / 2)
+    default: break
+    }
     pdf.saveGState()
     pdf.concatenate(page.getDrawingTransform(.cropBox, rect: box, rotate: 0, preserveAspectRatio: true))
     pdf.drawPDFPage(page)
@@ -261,6 +273,7 @@ for slide in slides {
         if let text = element.text { drawText(text, in: pdf) }
         if let shape = element.shape { drawShape(shape, in: pdf) }
     }
+    pdf.restoreGState()
     pdf.restoreGState()
     pdf.endPDFPage()
 }
