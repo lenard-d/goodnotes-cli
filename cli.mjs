@@ -19,6 +19,8 @@ import { writeOutlinePlan } from './lib/outlines.mjs';
 import { inspectPages } from './lib/page-state.mjs';
 import { writePagePlan } from './lib/pages.mjs';
 import { syncCommand } from './lib/sync-commands.mjs';
+import { documentText, searchText, textMarkdown } from './lib/text.mjs';
+import { serveMCP } from './lib/mcp.mjs';
 import { testWebLibrary } from './lib/web-lab.mjs';
 
 const usage = `Usage: goodnotes <command> [arguments] [options]
@@ -29,6 +31,8 @@ Library commands
   list [FOLDER]                     List children of a folder
   tree [FOLDER] [--depth N]          List items in nested folders
   find QUERY [--limit N]            Search item names
+  search QUERY [--limit N]          Search handwriting and text boxes recognized by Goodnotes
+  text DOCUMENT [--markdown]        Read recognized handwriting per page; --candidates N shows alternatives
   info ITEM                         Show item and background details
   item-state ITEM                   Read metadata, local favorites, and trash state
   pages DOCUMENT                    List pages and source page numbers
@@ -56,6 +60,9 @@ Archive commands
   archive inspect FILE              Read .goodnotes title and contents
   archive rename FILE OUTPUT NAME   Change the title in a new archive
   archive extract FILE DIRECTORY    Copy the original attachments
+
+MCP server
+  mcp                               Serve read-only tools over stdio for AI assistants
 
 App commands
   app-info                          Read installed app metadata
@@ -107,6 +114,8 @@ Options
   --interval N       Seconds between sync watch cycles
   --help             Show this help
   --include-deleted  Include deleted outlines or pages in page-state
+  --markdown         Print text as Markdown
+  --candidates N     Show up to N recognition alternatives per word, separated by |
 
 ITEM, FOLDER and DOCUMENT accept a Goodnotes path or item UUID.
 Encode / in a name as ~1 and ~ as ~0. Put paths with spaces in quotes.`;
@@ -121,6 +130,7 @@ const options = {
   json: { type: 'boolean' }, raw: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   'include-deleted': { type: 'boolean' },
   depth: { type: 'string' }, limit: { type: 'string' },
+  markdown: { type: 'boolean' }, candidates: { type: 'string' },
 };
 
 function requireCount(args, minimum, maximum = minimum) {
@@ -149,8 +159,14 @@ async function main() {
   const databases = join(store, 'Databases');
   const rocks = join(app, 'Contents/Frameworks/RocksDB.framework/Versions/A/RocksDB');
   const eventDatabase = join(databases, 'events_main.db');
+  const textDatabase = join(databases, 'fts.sqlite');
   let library;
   const db = () => library ??= new Library(join(databases, 'projection.sqlite'));
+
+  if (command === 'mcp') {
+    requireCount(args, 0);
+    return serveMCP({ projection: join(databases, 'projection.sqlite'), text: join(databases, 'fts.sqlite') });
+  }
 
   let result;
   try {
@@ -177,6 +193,14 @@ async function main() {
       case 'find':
         requireCount(args, 1);
         result = db().find(args[0], positiveInteger(values.limit, 50));
+        break;
+      case 'search':
+        requireCount(args, 1);
+        result = searchText(db(), textDatabase, args[0], positiveInteger(values.limit, 50));
+        break;
+      case 'text':
+        requireCount(args, 1);
+        result = documentText(db(), textDatabase, args[0], positiveInteger(values.candidates, 1));
         break;
       case 'info':
         requireCount(args, 1);
@@ -324,6 +348,10 @@ async function main() {
   }
 
   if (!values.json && ['list', 'tree', 'find'].includes(command)) printItems(result);
+  else if (command === 'text' && values.markdown) process.stdout.write(textMarkdown(result));
+  else if (command === 'search' && !values.json) {
+    for (const hit of result) console.log(`${hit.document.path}\tSeite ${hit.page}\t${hit.excerpt}`);
+  }
   else console.log(JSON.stringify(result, null, 2));
 }
 
