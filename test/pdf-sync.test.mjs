@@ -9,6 +9,7 @@ import { digest, fileHash, pdfValidator } from '../lib/sync-files.mjs';
 import { initSync, loadSync, saveSync, withSync } from '../lib/sync-store.mjs';
 import { fetchPDFBackups, readConnection, webdavRequest } from '../lib/sync-webdav.mjs';
 import { discoverPDFs } from '../lib/sync-discovery.mjs';
+import { followVaultRenames } from '../lib/sync-renames.mjs';
 
 const parentId = '11111111-1111-4111-8111-111111111111';
 const rootId = '22222222-2222-4222-8222-222222222222';
@@ -246,6 +247,43 @@ test('holds an external Mac edit and an uncommitted managed PDF', context => {
   f.upload(erased); runPDFSync(f.profile, f.dependencies); f.advance();
   assert.match(runPDFSync(f.profile, f.dependencies).entries[0].reason, /Git to commit/);
   assert.equal(fileHash(f.target), digest(annotated));
+});
+
+test('follows a vault rename by exact bytes and publishes to the new path', context => {
+  const f = fixture(context); f.link();
+  const renamed = 'BIO/Skript/BIO.S01 Script.pdf', target = join(f.profile.state.vault, renamed);
+  mkdirSync(join(f.profile.state.vault, 'BIO/Skript'));
+  f.git('mv', f.path, renamed); f.git('commit', '--quiet', '-m', 'Rename PDF');
+  assert.deepEqual(followVaultRenames(f.profile), [{ action: 'renamed', from: f.path, path: renamed }]);
+  assert.equal(loadSync(f.profile.directory).state.bindings[0].path, renamed);
+  assert.deepEqual(followVaultRenames(f.profile), []);
+  f.upload(annotated);
+  runPDFSync(f.profile, f.dependencies); f.advance();
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'published');
+  assert.equal(fileHash(target), digest(annotated));
+  assert.equal(existsSync(f.target), false);
+});
+
+test('keeps a missing PDF on hold when no single exact copy exists', context => {
+  const f = fixture(context); f.link();
+  rmSync(f.target);
+  writeFileSync(join(f.profile.state.vault, 'BIO/Edited.pdf'), annotated);
+  assert.deepEqual(followVaultRenames(f.profile), []);
+  writeFileSync(join(f.profile.state.vault, 'BIO/Copy A.pdf'), original);
+  writeFileSync(join(f.profile.state.vault, 'BIO/Copy B.pdf'), original);
+  assert.deepEqual(followVaultRenames(f.profile), []);
+  assert.equal(loadSync(f.profile.directory).state.bindings[0].path, f.path);
+  assert.match(runPDFSync(f.profile, f.dependencies).entries[0].reason, /vault PDF is missing/);
+});
+
+test('does not move a binding while its file is present or onto a managed PDF', context => {
+  const f = fixture(context); f.link();
+  writeFileSync(join(f.profile.state.vault, 'BIO/Duplicate.pdf'), original);
+  assert.deepEqual(followVaultRenames(f.profile), []);
+  f.profile.state.imports.push({ path: 'BIO/Duplicate.pdf' });
+  rmSync(f.target);
+  assert.deepEqual(followVaultRenames(f.profile), []);
+  assert.equal(f.profile.state.bindings[0].path, f.path);
 });
 
 test('requires an exact committed version before deletion and keeps a tombstone', context => {
