@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -34,10 +35,93 @@ struct PlacedImage: Decodable {
     let crop: [CGFloat]  // visible part, same units
 }
 
-// Exactly one of the two is set. Elements are drawn in stored order.
+struct TextBorder: Decodable {
+    let width: CGFloat
+    let color: [CGFloat]
+}
+
+struct TextRun: Decodable {
+    let text: String
+    let font: String?
+    let size: CGFloat?
+    let color: [CGFloat]?
+    let underline: Bool?
+    let strike: Bool?
+    let italic: Bool?
+    let bold: Bool?
+}
+
+// Type 8 sets rtf (base64). Type 21 sets runs, box, fill and border.
+struct TextBox: Decodable {
+    let rect: [CGFloat]
+    let rtf: String?
+    let runs: [TextRun]?
+    let box: [CGFloat]?
+    let fill: [CGFloat]?
+    let border: TextBorder?
+    let scale: CGFloat?
+}
+
+// Exactly one field is set. Elements are drawn in stored order.
 struct Element: Decodable {
     let stroke: Stroke?
     let image: PlacedImage?
+    let text: TextBox?
+}
+
+func cgColor(_ value: [CGFloat]) -> CGColor {
+    CGColor(red: value[0], green: value[1], blue: value[2], alpha: value[3])
+}
+
+func font(_ run: TextRun, scale: CGFloat) -> NSFont {
+    let size = (run.size ?? 17) * scale
+    let name = run.font ?? "Helvetica Neue"
+    var font = NSFont(name: name, size: size)
+        ?? NSFontManager.shared.font(withFamily: name, traits: [], weight: 5, size: size)
+        ?? NSFont.systemFont(ofSize: size)
+    if run.bold == true { font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
+    if run.italic == true { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
+    return font
+}
+
+func attributedText(_ box: TextBox) -> NSAttributedString? {
+    if let rtf = box.rtf {
+        guard let data = Data(base64Encoded: rtf) else { fatalError("Invalid text box RTF") }
+        return NSAttributedString(rtf: data, documentAttributes: nil)
+    }
+    let text = NSMutableAttributedString()
+    for run in box.runs ?? [] {
+        var attributes: [NSAttributedString.Key: Any] = [
+            .font: font(run, scale: box.scale ?? 1),
+            .foregroundColor: NSColor(cgColor: cgColor(run.color ?? [0, 0, 0, 1])) ?? .black,
+        ]
+        if run.underline == true { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+        if run.strike == true { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+        text.append(NSAttributedString(string: run.text, attributes: attributes))
+    }
+    return text
+}
+
+func drawText(_ box: TextBox, in context: CGContext) {
+    if let frame = box.box.map(rect) {
+        if let fill = box.fill, fill[3] > 0 {
+            context.setFillColor(cgColor(fill))
+            context.fill(frame)
+        }
+        if let border = box.border, border.width > 0, border.color[3] > 0 {
+            context.setStrokeColor(cgColor(border.color))
+            context.setLineWidth(border.width * (box.scale ?? 1))
+            context.stroke(frame)
+        }
+    }
+    guard let text = attributedText(box), text.length > 0 else { return }
+    // The page context has y pointing down, which matches a flipped AppKit context.
+    let previous = NSGraphicsContext.current
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+    let area = rect(box.rect)
+    text.draw(with: CGRect(x: area.minX, y: area.minY, width: area.width, height: .greatestFiniteMagnitude),
+              options: [.usesLineFragmentOrigin, .usesFontLeading])
+    NSGraphicsContext.current = previous
 }
 
 func rect(_ values: [CGFloat]) -> CGRect {
@@ -136,6 +220,7 @@ for slide in slides {
     for element in slide.elements {
         if let image = element.image { drawImage(image, in: pdf) }
         if let stroke = element.stroke { drawStroke(stroke, in: pdf) }
+        if let text = element.text { drawText(text, in: pdf) }
     }
     pdf.restoreGState()
     pdf.endPDFPage()

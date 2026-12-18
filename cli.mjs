@@ -39,7 +39,7 @@ Library commands
   page-state DOCUMENT               Read page labels, order, rotation, favorites, and trash
   outlines DOCUMENT                 Read outline titles, hierarchy, and page links
   export-original DOCUMENT OUTPUT   Copy the stored PDF background
-  export-ink DOCUMENT OUTPUT        Rebuild a PDF with pen strokes and images; --skip-unsupported omits text boxes
+  export-ink DOCUMENT OUTPUT        Rebuild a PDF with strokes, images and text boxes; --skip-unsupported omits shapes
   history ITEM [--raw]              Read events by item path or UUID
   event-types                       Count event tags in the local store
   event-schema                      Show the recovered event field names
