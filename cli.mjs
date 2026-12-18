@@ -39,7 +39,7 @@ Library commands
   page-state DOCUMENT               Read page labels, order, rotation, favorites, and trash
   outlines DOCUMENT                 Read outline titles, hierarchy, and page links
   export-original DOCUMENT OUTPUT   Copy the stored PDF background
-  export-ink DOCUMENT OUTPUT        Rebuild a PDF with supported pen strokes
+  export-ink DOCUMENT OUTPUT        Rebuild a PDF with pen strokes and images; --skip-unsupported omits text boxes
   history ITEM [--raw]              Read events by item path or UUID
   event-types                       Count event tags in the local store
   event-schema                      Show the recovered event field names
@@ -130,7 +130,7 @@ const options = {
   json: { type: 'boolean' }, raw: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   'include-deleted': { type: 'boolean' },
   depth: { type: 'string' }, limit: { type: 'string' },
-  markdown: { type: 'boolean' }, candidates: { type: 'string' },
+  markdown: { type: 'boolean' }, candidates: { type: 'string' }, 'skip-unsupported': { type: 'boolean' },
 };
 
 function requireCount(args, minimum, maximum = minimum) {
@@ -235,7 +235,7 @@ async function main() {
         requireCount(args, 2);
         result = exportInk(db(), {
           rocks, notes: join(databases, 'notes_main.db'), attachments: join(store, 'Attachments'),
-        }, args[0], args[1]);
+        }, args[0], args[1], { skipUnsupported: values['skip-unsupported'] });
         break;
       case 'export-pdf':
         requireCount(args, 2);

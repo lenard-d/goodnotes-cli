@@ -107,3 +107,12 @@ test('explains a missing library instead of a generic SQLite error', () => {
   const original = new Error('other');
   assert.equal(explainOpenError(import.meta.filename, original), original);
 });
+
+test('reports each page background and copies one chosen background of a document', context => {
+  const { library, dir, attachments, pdf } = fixture(context);
+  assert.equal(library.pages('DOC-A')[0].backgroundId, 'ATTACHMENT-A');
+  const output = join(dir, 'background.pdf');
+  library.extractBackground('DOC-A', 'ATTACHMENT-A', output, attachments);
+  assert.deepEqual(readFileSync(output), pdf);
+  assert.throws(() => library.extractBackground('DOC-A', 'OTHER', join(dir, 'other.pdf'), attachments), /does not belong/);
+});
