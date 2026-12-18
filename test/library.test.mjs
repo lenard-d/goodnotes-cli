@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { Library } from '../lib/library.mjs';
+import { Library, explainOpenError } from '../lib/library.mjs';
 
 function fixture(context) {
   const dir = mkdtempSync(join(tmpdir(), 'goodnotes-library-test-'));
@@ -99,4 +99,11 @@ test('distinguishes explicit document deletion from missing state and a trashed 
   assert.equal(library.documentState('DOC-B').state, 'deleted');
   assert.equal(library.documentState('MISSING').state, 'unavailable');
   assert.equal(library.documentState('HIDDEN-DOC').state, 'unavailable');
+});
+
+test('explains a missing library instead of a generic SQLite error', () => {
+  const missing = join(tmpdir(), 'goodnotes-missing-library', 'projection.sqlite');
+  assert.throws(() => new Library(missing), /No Goodnotes database at/);
+  const original = new Error('other');
+  assert.equal(explainOpenError(import.meta.filename, original), original);
 });
