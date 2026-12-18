@@ -7,7 +7,7 @@ import { after, test } from 'node:test';
 import { bindPDF, planPDFSync, reconcilePDFImports, relinkPDF, runPDFSync, startPDFImport } from '../lib/pdf-sync.mjs';
 import { digest, fileHash, pdfValidator } from '../lib/sync-files.mjs';
 import { initSync, loadSync, saveSync, withSync } from '../lib/sync-store.mjs';
-import { fetchPDFBackups, readConnection } from '../lib/sync-webdav.mjs';
+import { fetchPDFBackups, readConnection, webdavRequest } from '../lib/sync-webdav.mjs';
 import { discoverPDFs } from '../lib/sync-discovery.mjs';
 
 const parentId = '11111111-1111-4111-8111-111111111111';
@@ -467,4 +467,10 @@ test('connection file must be private and use HTTPS without URL credentials', co
   chmodSync(path, 0o644); assert.throws(() => readConnection(path), /private file/);
   chmodSync(path, 0o600); connection.server = 'http://example.invalid/'; writeFileSync(path, JSON.stringify(connection));
   assert.throws(() => readConnection(path), /HTTPS/);
+});
+
+test('rejects instead of crashing when the pinned WebDAV address is unreachable', async () => {
+  // 0.0.0.1 cannot be reached. Before the fix this escaped as an unhandled socket error.
+  const request = webdavRequest({ address: '0.0.0.1' });
+  await assert.rejects(request(new URL('https://webdav.invalid/file.pdf'), { signal: AbortSignal.timeout(5000) }));
 });
