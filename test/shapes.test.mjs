@@ -45,4 +45,9 @@ test('decodes a straight line as a stroke', async () => {
   assert.deepEqual(line.paths[0].curves[0].end, [10, 20]);
   assert.equal(line.width, 3);
   assert.deepEqual(line.color, [1, 0, 0, 1]);
+  assert.equal(line.paths.length, 1);
+  const arrow = decodeLine(Buffer.concat([m(20, point(1, 0, 0), point(3, 100, 0)), Buffer.from([...varint(31 << 3), 1])]));
+  assert.equal(arrow.paths.length, 3);
+  assert.deepEqual(arrow.paths[1].start, [100, 0]);
+  assert.ok(arrow.paths[1].curves[0].end[0] < 100);
 });

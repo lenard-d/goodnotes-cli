@@ -61,6 +61,8 @@ struct TextBox: Decodable {
     let fill: [CGFloat]?
     let border: TextBorder?
     let scale: CGFloat?
+    let cornerRadius: CGFloat?  // sticky notes only
+    let author: String?  // sticky notes only, drawn at the bottom left
 }
 
 // Fill of a recognized shape. Its outline is a separate stroke element.
@@ -144,8 +146,22 @@ func attributedText(_ box: TextBox) -> NSAttributedString? {
 func drawText(_ box: TextBox, in context: CGContext) {
     if let frame = box.box.map(rect) {
         if let fill = box.fill, fill[3] > 0 {
+            let radius = min(box.cornerRadius ?? 0, frame.width / 2, frame.height / 2)
+            context.addPath(CGPath(roundedRect: frame, cornerWidth: radius, cornerHeight: radius, transform: nil))
             context.setFillColor(cgColor(fill))
-            context.fill(frame)
+            context.fillPath()
+        }
+        if let author = box.author, !author.isEmpty {
+            let scale = box.scale ?? 1
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont(name: "Helvetica Neue", size: 12 * scale) ?? NSFont.systemFont(ofSize: 12 * scale),
+                .foregroundColor: NSColor(white: 0, alpha: 0.7),
+            ]
+            let previous = NSGraphicsContext.current
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+            NSAttributedString(string: author, attributes: attributes)
+                .draw(at: CGPoint(x: frame.minX + 8 * scale, y: frame.maxY - 22 * scale))
+            NSGraphicsContext.current = previous
         }
         if let border = box.border, border.width > 0, border.color[3] > 0 {
             context.setStrokeColor(cgColor(border.color))
