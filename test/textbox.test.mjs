@@ -48,3 +48,20 @@ test('turns decompressed runs into styled text with defaults', () => {
     { text: 'Lage', font: 'Helvetica Neue', size: 20, underline: true },
   ]);
 });
+
+test('decodes a sticky note as a filled box with its content frame', async () => {
+  const { decodeStickyNote } = await import('../lib/textbox.mjs');
+  const varint = value => value < 128 ? [value] : [(value & 127) | 128, value >> 7];
+  const f32 = (number, value) => { const b = Buffer.alloc(4); b.writeFloatLE(value); return Buffer.concat([Buffer.from(varint((number << 3) | 5)), b]); };
+  const msg = (number, ...parts) => { const body = Buffer.concat(parts); return Buffer.concat([Buffer.from([...varint((number << 3) | 2), body.length]), body]); };
+  const note = Buffer.concat([
+    msg(20, msg(1, f32(1, 10), f32(2, 20)), f32(3, 2)),
+    msg(21, msg(2, f32(1, 100), f32(2, 50))),
+    msg(30, f32(1, 1), f32(2, 0.9), f32(3, 0.5), f32(4, 1)),
+    msg(31, msg(1, msg(2, Buffer.from('bv4$')))),
+  ]);
+  const decoded = decodeStickyNote(note);
+  assert.deepEqual(decoded.box, [10, 20, 200, 100]);
+  assert.equal(decoded.frame.toString(), 'bv4$');
+  assert.equal(decoded.fill[3], 1);
+});

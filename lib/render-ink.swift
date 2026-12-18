@@ -62,11 +62,49 @@ struct TextBox: Decodable {
     let scale: CGFloat?
 }
 
+// Fill of a recognized shape. Its outline is a separate stroke element.
+struct Shape: Decodable {
+    let kind: String  // polygon, rectangle or ellipse
+    let points: [[CGFloat]]?
+    let rect: [CGFloat]?
+    let center: [CGFloat]?
+    let radii: [CGFloat]?
+    let rotation: CGFloat?
+    let fill: [CGFloat]
+}
+
 // Exactly one field is set. Elements are drawn in stored order.
 struct Element: Decodable {
     let stroke: Stroke?
     let image: PlacedImage?
     let text: TextBox?
+    let shape: Shape?
+}
+
+func drawShape(_ shape: Shape, in context: CGContext) {
+    guard shape.fill[3] > 0 else { return }
+    let path = CGMutablePath()
+    switch shape.kind {
+    case "polygon":
+        guard let points = shape.points, let first = points.first else { fatalError("Invalid polygon") }
+        path.move(to: CGPoint(x: first[0], y: first[1]))
+        for point in points.dropFirst() { path.addLine(to: CGPoint(x: point[0], y: point[1])) }
+        path.closeSubpath()
+    case "rectangle":
+        guard let r = shape.rect else { fatalError("Invalid rectangle") }
+        path.addRect(CGRect(x: r[0], y: r[1], width: r[2], height: r[3]))
+    case "ellipse":
+        guard let c = shape.center, let r = shape.radii else { fatalError("Invalid ellipse") }
+        let transform = CGAffineTransform(translationX: c[0], y: c[1]).rotated(by: shape.rotation ?? 0)
+        path.addEllipse(in: CGRect(x: -r[0], y: -r[1], width: 2 * r[0], height: 2 * r[1]), transform: transform)
+    default:
+        fatalError("Unsupported shape kind")
+    }
+    context.saveGState()
+    context.addPath(path)
+    context.setFillColor(cgColor(shape.fill))
+    context.fillPath()
+    context.restoreGState()
 }
 
 func cgColor(_ value: [CGFloat]) -> CGColor {
@@ -221,6 +259,7 @@ for slide in slides {
         if let image = element.image { drawImage(image, in: pdf) }
         if let stroke = element.stroke { drawStroke(stroke, in: pdf) }
         if let text = element.text { drawText(text, in: pdf) }
+        if let shape = element.shape { drawShape(shape, in: pdf) }
     }
     pdf.restoreGState()
     pdf.endPDFPage()
