@@ -76,6 +76,9 @@ PDF sync
   sync plan DIRECTORY               Show proposed work without changing vault files
   sync status DIRECTORY             Read bindings, import requests, and interrupted work
   sync import DIRECTORY VAULT_FILE  Request normal app import; its dialog still needs completion
+                                    --direct writes the notebook into the stopped library instead
+  sync import-pending DIRECTORY --direct [--include FOLDER]... [--exclude WORD]...
+                                    Directly import unlinked vault PDFs; Goodnotes must be closed
   sync fetch DIRECTORY              Download linked backups with --connection PRIVATE.json
   sync run DIRECTORY                Verify imports and apply stable backups and explicit deletions
   sync watch DIRECTORY              Repeat run; default --interval 60 seconds
@@ -126,7 +129,8 @@ const options = {
   runtime: { type: 'string' }, identity: { type: 'string' },
   vault: { type: 'string' }, scope: { type: 'string' }, inbox: { type: 'string' },
   document: { type: 'string' }, backup: { type: 'string' }, connection: { type: 'string' }, interval: { type: 'string' },
-  discover: { type: 'boolean' }, 'accept-goodnotes': { type: 'boolean' },
+  discover: { type: 'boolean' }, 'accept-goodnotes': { type: 'boolean' }, direct: { type: 'boolean' },
+  include: { type: 'string', multiple: true }, exclude: { type: 'string', multiple: true },
   json: { type: 'boolean' }, raw: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   'include-deleted': { type: 'boolean' },
   depth: { type: 'string' }, limit: { type: 'string' },

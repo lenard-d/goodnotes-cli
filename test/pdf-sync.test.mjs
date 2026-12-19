@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { bindPDF, planPDFSync, reconcilePDFImports, relinkPDF, runPDFSync, startPDFImport } from '../lib/pdf-sync.mjs';
+import { bindPDF, planPDFSync, reconcilePDFImports, relinkPDF, runPDFSync, startDirectImports, startPDFImport } from '../lib/pdf-sync.mjs';
 import { digest, fileHash, pdfValidator } from '../lib/sync-files.mjs';
 import { initSync, loadSync, saveSync, withSync } from '../lib/sync-store.mjs';
 import { fetchPDFBackups, readConnection, webdavRequest } from '../lib/sync-webdav.mjs';
@@ -412,6 +412,39 @@ test('pending imports prevent duplicate requests and require a new ID and exact 
   assert.equal(f.profile.state.bindings[0].documentId, otherId);
 });
 
+test('direct import records the written notebook and links only that document', context => {
+  const f = fixture(context); f.documents([]);
+  let call;
+  f.dependencies.directImport = notebooks => { [call] = notebooks; return [{ documentId: otherId }]; };
+  const result = startPDFImport(f.profile, f.path, f.dependencies);
+  assert.equal(result.action, 'direct-import-written');
+  assert.equal(f.openCount(), 0);
+  assert.equal(call.name, 'Script');
+  assert.equal(call.parent.id, parentId);
+  assert.equal(call.pages.length, 1);
+  const [request] = loadSync(f.profile.directory).state.imports;
+  assert.equal(request.status, 'written');
+  assert.equal(request.documentId, otherId);
+  const imported = { id: otherId, rootId, parentId, state: 'active', kind: 'document', documentType: 0,
+    name: 'Script', path: '/Courses/BIO/Script', pageCount: 1, backgroundHash: digest(original) };
+  f.documents([{ ...imported, id: documentId }]);
+  assert.equal(reconcilePDFImports(f.profile, f.dependencies)[0].action, 'waiting-import-confirmation');
+  f.documents([imported]);
+  assert.equal(reconcilePDFImports(f.profile, f.dependencies)[0].action, 'import-verified');
+  assert.equal(f.profile.state.bindings[0].documentId, otherId);
+});
+
+test('direct import drops a request that was never written and keeps an uncertain one', context => {
+  const f = fixture(context); f.documents([]);
+  f.dependencies.directImport = () => { throw Object.assign(new Error('Goodnotes is using the library.'), { notWritten: true }); };
+  assert.throws(() => startPDFImport(f.profile, f.path, f.dependencies), /using the library/);
+  assert.equal(loadSync(f.profile.directory).state.imports.length, 0);
+  f.dependencies.directImport = () => { throw new Error('Post-write check failed.'); };
+  assert.throws(() => startPDFImport(f.profile, f.path, f.dependencies), /Post-write/);
+  assert.equal(loadSync(f.profile.directory).state.imports[0].status, 'delivery-uncertain');
+  assert.throws(() => startPDFImport(f.profile, f.path, f.dependencies), /pending import/);
+});
+
 test('matching existing notebooks and uncertain delivery are never blindly imported again', context => {
   const f = fixture(context);
   assert.throws(() => startPDFImport(f.profile, f.path, f.dependencies), /already exists/);
@@ -511,4 +544,23 @@ test('rejects instead of crashing when the pinned WebDAV address is unreachable'
   // 0.0.0.1 cannot be reached. Before the fix this escaped as an unhandled socket error.
   const request = webdavRequest({ address: '0.0.0.1' });
   await assert.rejects(request(new URL('https://webdav.invalid/file.pdf'), { signal: AbortSignal.timeout(5000) }));
+});
+
+test('direct import falls back to the nearest Goodnotes folder and batches several PDFs', context => {
+  const f = fixture(context); f.documents([]);
+  const nested = join(f.profile.state.vault, 'BIO/Blatt 1'), second = 'BIO/Blatt 1/Blatt 1.pdf';
+  mkdirSync(nested); writeFileSync(join(f.profile.state.vault, second), annotated);
+  f.dependencies.folder = path => {
+    if (path !== '/Courses/BIO') throw new Error(`Goodnotes item not found: ${path}`);
+    return { kind: 'folder', id: parentId, rootId, path };
+  };
+  let batch;
+  f.dependencies.directImport = notebooks => { batch = notebooks; return notebooks.map((_, index) => ({ documentId: [documentId, otherId][index] })); };
+  const results = startDirectImports(f.profile, [f.path, second], f.dependencies);
+  assert.equal(batch.length, 2);
+  assert.deepEqual(results.map(result => result.destination), ['/Courses/BIO', '/Courses/BIO']);
+  assert.deepEqual(loadSync(f.profile.directory).state.imports.map(request => request.documentId), [documentId, otherId]);
+  delete f.dependencies.directImport;
+  writeFileSync(join(nested, 'Blatt 2.pdf'), erased);
+  assert.throws(() => startPDFImport(f.profile, 'BIO/Blatt 1/Blatt 2.pdf', f.dependencies), /not found/);
 });

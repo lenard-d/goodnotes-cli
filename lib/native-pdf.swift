@@ -29,5 +29,7 @@ let pages: [[String: Any]] = (0..<pdf.pageCount).map { index in
     let box = page.bounds(for: .mediaBox)
     return ["index": index + 1, "rotation": page.rotation, "width": box.width, "height": box.height]
 }
-let data = try JSONSerialization.data(withJSONObject: ["pageCount": pdf.pageCount, "pages": pages], options: [.sortedKeys])
+// The first page text identifies the same material under another file name, such as an annotated copy.
+let firstPageText = String((pdf.page(at: 0)?.string ?? "").prefix(4000))
+let data = try JSONSerialization.data(withJSONObject: ["pageCount": pdf.pageCount, "pages": pages, "firstPageText": firstPageText], options: [.sortedKeys])
 FileHandle.standardOutput.write(data)
