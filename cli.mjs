@@ -9,6 +9,7 @@ import { eventSchema, eventTypes, history } from './lib/events.mjs';
 import { exportInk } from './lib/ink.mjs';
 import { itemCommandPlan } from './lib/item-commands.mjs';
 import { inspectItem, writeItemPlan } from './lib/items.mjs';
+import { directItemPlan } from './lib/direct-import.mjs';
 import { testFolder } from './lib/lab.mjs';
 import { cloneLabLibrary, labStatus } from './lib/lab-store.mjs';
 import { prepareNativeLab, replayNativeLab } from './lib/lab-native.mjs';
@@ -50,6 +51,8 @@ Test library writes
   rename ITEM NAME                  Rename a folder or notebook
   move ITEM --parent FOLDER          Move a folder or notebook
   These commands require --library. Run lab replay to apply the saved events.
+  With --direct they write the real library instead; Goodnotes must be closed and applies them on its next start.
+  items PLAN.json --direct          Apply a JSON item plan (see lab items) to the real library in one batch
 
 Native test runtime
   export-pdf DOCUMENT OUTPUT.pdf    Export all pages and notes with --runtime DIR
@@ -79,6 +82,8 @@ PDF sync
                                     --direct writes the notebook into the stopped library instead
   sync import-pending DIRECTORY --direct [--include FOLDER]... [--exclude WORD]...
                                     Directly import unlinked vault PDFs; Goodnotes must be closed
+  sync auto-import DIRECTORY --include FOLDER... [--exclude WORD]... | --off
+                                    Let run and watch import matching new PDFs while Goodnotes is closed
   sync fetch DIRECTORY              Download linked backups with --connection PRIVATE.json
   sync run DIRECTORY                Verify imports and apply stable backups and explicit deletions
   sync watch DIRECTORY              Repeat run; default --interval 60 seconds
@@ -130,7 +135,7 @@ const options = {
   vault: { type: 'string' }, scope: { type: 'string' }, inbox: { type: 'string' },
   document: { type: 'string' }, backup: { type: 'string' }, connection: { type: 'string' }, interval: { type: 'string' },
   discover: { type: 'boolean' }, 'accept-goodnotes': { type: 'boolean' }, direct: { type: 'boolean' },
-  include: { type: 'string', multiple: true }, exclude: { type: 'string', multiple: true },
+  include: { type: 'string', multiple: true }, exclude: { type: 'string', multiple: true }, off: { type: 'boolean' },
   json: { type: 'boolean' }, raw: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   'include-deleted': { type: 'boolean' },
   depth: { type: 'string' }, limit: { type: 'string' },
@@ -217,8 +222,17 @@ async function main() {
       case 'folder':
       case 'rename':
       case 'move':
-        result = writeItemPlan(rocks, store, itemCommandPlan(command, args, values));
+        result = values.direct ? directItemPlan({ library: store, rocks, plan: itemCommandPlan(command, args, values) })
+          : writeItemPlan(rocks, store, itemCommandPlan(command, args, values));
         break;
+      case 'items': {
+        requireCount(args, 1);
+        if (!values.direct) throw new Error('items writes the real library and requires --direct. Use lab items for test libraries.');
+        const file = resolve(args[0]);
+        if (statSync(file).size > 1024 * 1024) throw new Error('Use a plan smaller than 1 MiB.');
+        result = directItemPlan({ library: store, rocks, plan: JSON.parse(readFileSync(file, 'utf8')) });
+        break;
+      }
       case 'pages':
         requireCount(args, 1);
         result = db().pages(args[0]);

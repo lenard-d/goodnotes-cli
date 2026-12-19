@@ -79,3 +79,14 @@ test('flags notebooks with the same first page text, or similar titles for PDFs 
   assert.equal(similarNotebook('Scan Sorted Trees Queues', '', notebooks, textOf)?.name, '10-sorted-trees-and-queues');
   assert.equal(similarNotebook('Scan Blatt 3', '', notebooks, textOf), undefined);
 });
+
+test('item planner events get this Mac\'s trailer and the current schema version', async () => {
+  const { itemEvents } = await import('../lib/direct-import.mjs');
+  const { bytesField } = await import('../lib/protobuf.mjs');
+  const [event] = itemEvents([{ aggregate: parentId, tag: 21, attributes: [bytesField(1, parentId)] }], { actor: '_actor', replica: 42n });
+  const body = fields(event.body);
+  assert.equal(event.type, 21);
+  assert.deepEqual(body.map(entry => entry.number), [1, 10, 11, 12, 13, 14, 15]);
+  assert.equal(text(body, 12), '_actor');
+  assert.equal(body.find(entry => entry.number === 15).value, 24n);
+});

@@ -564,3 +564,42 @@ test('direct import falls back to the nearest Goodnotes folder and batches sever
   writeFileSync(join(nested, 'Blatt 2.pdf'), erased);
   assert.throws(() => startPDFImport(f.profile, 'BIO/Blatt 1/Blatt 2.pdf', f.dependencies), /not found/);
 });
+
+test('a binding can move to another vault file of the same notebook', context => {
+  const f = fixture(context); f.link();
+  const better = 'BIO/BIO.S01 Script.pdf';
+  writeFileSync(join(f.profile.state.vault, better), original);
+  relinkPDF(f.profile, { path: better, documentId, backup: f.backup }, f.dependencies);
+  assert.deepEqual(loadSync(f.profile.directory).state.bindings.map(binding => binding.path), [better]);
+});
+
+test('follows a notebook moved inside the Goodnotes folder and ignores moves outside it', async context => {
+  const { followGoodnotesMoves } = await import('../lib/sync-renames.mjs');
+  const f = fixture(context); f.link();
+  f.dependencies.itemInfo = () => ({ kind: 'document', path: '/Courses/BIO/Wiederholung/Script', rootId });
+  assert.deepEqual(followGoodnotesMoves(f.profile, f.dependencies).map(result => result.to), ['/Courses/BIO/Wiederholung/Script']);
+  const [binding] = loadSync(f.profile.directory).state.bindings;
+  assert.equal(binding.backup, 'Courses/BIO/Wiederholung/Script.pdf');
+  f.dependencies.itemInfo = () => ({ kind: 'document', path: '/Elsewhere/Script', rootId });
+  assert.deepEqual(followGoodnotesMoves(f.profile, f.dependencies), []);
+  assert.equal(f.profile.state.bindings[0].goodnotesPath, '/Courses/BIO/Wiederholung/Script');
+});
+
+test('auto import writes matching PDFs only while Goodnotes is closed and remembers held files', async context => {
+  const { autoImport } = await import('../lib/sync-commands.mjs');
+  const f = fixture(context); f.documents([]);
+  f.profile.state.autoImport = { include: [''], exclude: [] };
+  let writes = 0;
+  const io = { inUse: () => true, writer: notebooks => { writes++; return notebooks.map(() => ({ documentId: otherId })); } };
+  assert.equal(autoImport(f.profile, f.dependencies, io)[0].action, 'auto-import-deferred');
+  io.inUse = () => false;
+  assert.equal(autoImport(f.profile, f.dependencies, io)[0].action, 'direct-import-written');
+  assert.equal(autoImport(f.profile, f.dependencies, io)[0].action, 'auto-import-waiting');
+  assert.equal(writes, 1);
+  f.profile.state.imports = [];
+  f.documents([{ id: documentId, rootId, parentId, state: 'active', kind: 'document', documentType: 0, name: 'Other',
+    path: '/Courses/BIO/Other', pageCount: 1, backgroundHash: digest(original) }]);
+  assert.match(autoImport(f.profile, f.dependencies, io)[0].reason, /already exists/);
+  assert.deepEqual(autoImport(f.profile, f.dependencies, io), []);
+  assert.equal(writes, 1);
+});
