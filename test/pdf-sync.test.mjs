@@ -603,3 +603,13 @@ test('auto import writes matching PDFs only while Goodnotes is closed and rememb
   assert.deepEqual(autoImport(f.profile, f.dependencies, io), []);
   assert.equal(writes, 1);
 });
+
+test('retires a new binding whose notebook was deleted before it reached the vault', context => {
+  const f = fixture(context), n = newDocument(f);
+  assert.equal(discoverPDFs(f.profile, f.dependencies)[0].action, 'registered-new');
+  f.documents()[0].state = 'deleted';
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'retired');
+  assert.equal(loadSync(f.profile.directory).state.bindings[0].status, 'deleted');
+  assert.equal(existsSync(n.target), false);
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'deleted');
+});
