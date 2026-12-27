@@ -3,16 +3,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+// Exit code for a failure that certainly happened before the write. After the write starts, the exit code is 1.
+#define NOT_WRITTEN 3
+
 #define LOAD(name, result, ...) \
     result (*name)(__VA_ARGS__) = dlsym(library, "rocksdb_" #name); \
-    if (!name) { fprintf(stderr, "Missing RocksDB symbol: %s\n", #name); return 1; }
+    if (!name) { fprintf(stderr, "Missing RocksDB symbol: %s\n", #name); return NOT_WRITTEN; }
 
 int main(int argc, char **argv) {
     if (argc != 3) return 2;
     void *library = dlopen(argv[1], RTLD_NOW);
     if (!library) {
         fprintf(stderr, "%s\n", dlerror());
-        return 1;
+        return NOT_WRITTEN;
     }
     LOAD(options_create, void *, void);
     LOAD(options_set_create_if_missing, void, void *, unsigned char);
@@ -43,14 +46,14 @@ int main(int argc, char **argv) {
             fread(value, 1, lengths[1], stdin) != lengths[1]) {
             fprintf(stderr, "Invalid lab record\n");
             writebatch_destroy(batch);
-            return 1;
+            return NOT_WRITTEN;
         }
         writebatch_put(batch, key, lengths[0], value, lengths[1]);
         count++;
     }
     if (!count) {
         writebatch_destroy(batch);
-        return 1;
+        return NOT_WRITTEN;
     }
 
     void *options = options_create();
@@ -63,7 +66,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "%s\n", error ? error : "Cannot create lab database");
         if (error) free(error);
         writebatch_destroy(batch);
-        return 1;
+        return NOT_WRITTEN;
     }
     void *write_options = writeoptions_create();
     writeoptions_set_sync(write_options, 1);
