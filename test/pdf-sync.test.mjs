@@ -237,6 +237,35 @@ test('publishes stable PDFs to the same file and recovers the previous bytes fro
   assert.deepEqual(f.git('show', `HEAD:${f.path}`), annotated);
 });
 
+test('a changed system clock does not shorten the ten-second wait', async context => {
+  const { syncDependencies } = await import('../lib/sync-commands.mjs');
+  const f = fixture(context); f.link(); f.upload(annotated);
+  // Each command creates its own dependencies.
+  const now = () => syncDependencies(f.profile, {}).now();
+  let elapsed = 0;
+  f.dependencies.now = () => now() + elapsed;
+  const run = () => runPDFSync(loadSync(f.profile.directory), f.dependencies).entries[0].action;
+  assert.equal(run(), 'waiting-stable');
+  context.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60000 });
+  assert.equal(run(), 'waiting-stable');
+  assert.equal(fileHash(f.target), digest(original));
+  elapsed = 10001;
+  assert.equal(run(), 'published');
+  // A second process, such as a manual run next to the watcher, reads the same clock.
+  const before = now();
+  const other = Number(execFileSync(process.execPath, ['-e', 'process.stdout.write(String(process.hrtime.bigint() / 1000000n))'], { encoding: 'utf8' }));
+  assert(before <= other && other <= now());
+});
+
+test('a wait saved with the older wall clock starts again', context => {
+  const f = fixture(context); f.link(); f.upload(annotated);
+  runPDFSync(f.profile, f.dependencies);
+  f.profile.state.bindings[0].observed.since = Date.now();
+  f.advance();
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'waiting-stable');
+  assert(f.profile.state.bindings[0].observed.since < Date.now());
+});
+
 test('holds an external Mac edit and an uncommitted managed PDF', context => {
   const f = fixture(context); f.link(); f.upload(annotated);
   writeFileSync(f.target, erased);
