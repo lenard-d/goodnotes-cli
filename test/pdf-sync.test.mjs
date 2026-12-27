@@ -618,6 +618,38 @@ test('direct import never redirects to a parent folder when the right folder is 
   assert.deepEqual(loadSync(f.profile.directory).state.imports, []);
 });
 
+test('direct import writes the checked bytes when a source changes while the batch is prepared', async context => {
+  const { autoImport } = await import('../lib/sync-commands.mjs');
+  const f = fixture(context); f.documents([]);
+  const second = 'BIO/Second.pdf';
+  writeFileSync(join(f.profile.state.vault, second), annotated);
+  const lookup = f.dependencies.documents;
+  let calls = 0, sent;
+  // The first PDF changes while the second one is checked.
+  f.dependencies.documents = id => { if (++calls === 2) writeFileSync(f.target, erased); return lookup(id); };
+  f.dependencies.directImport = notebooks => {
+    sent = notebooks.map(item => [digest(readFileSync(item.pdf)), item.hash]);
+    return [{ documentId }, { documentId: otherId }];
+  };
+  startDirectImports(f.profile, [f.path, second], f.dependencies);
+  assert.deepEqual(sent, [[digest(original), digest(original)], [digest(annotated), digest(annotated)]]);
+
+  // Goodnotes applies both. The changed file needs a review, but later automatic imports go on.
+  f.dependencies.documents = lookup;
+  const imported = { rootId, parentId, state: 'active', kind: 'document', documentType: 0, pageCount: 1 };
+  f.documents([{ ...imported, id: documentId, name: 'Script', path: '/Courses/BIO/Script', backgroundHash: digest(original) },
+    { ...imported, id: otherId, name: 'Second', path: '/Courses/BIO/Second', backgroundHash: digest(annotated) }]);
+  const [held, linked] = reconcilePDFImports(f.profile, f.dependencies);
+  assert.match(held.reason, new RegExp(`changed after its import request.*${documentId}`));
+  assert.equal(linked.action, 'import-verified');
+  const later = 'BIO/Later.pdf';
+  writeFileSync(join(f.profile.state.vault, later), pdf('Later'));
+  const reloaded = loadSync(f.profile.directory);
+  reloaded.state.autoImport = { include: [''], exclude: [] };
+  const [result] = autoImport(reloaded, f.dependencies, { inUse: () => false, writer: () => [{ documentId: '55555555-5555-4555-8555-555555555555' }] });
+  assert.deepEqual([result.action, result.path], ['direct-import-written', later]);
+});
+
 test('a binding can move to another vault file of the same notebook', context => {
   const f = fixture(context); f.link();
   const better = 'BIO/BIO.S01 Script.pdf';
@@ -705,6 +737,11 @@ test('lost append reply keeps the attachment and the exact request across restar
   context.mock.method(child, 'spawnSync', () => ({ status: 1, stdout: '' }));
   syncBuiltinESMExports();
   context.after(() => { context.mock.restoreAll(); syncBuiltinESMExports(); });
+  // A copy that differs from the checked PDF never reaches the writer.
+  assert.throws(() => directImport({ library, rocks: 'fake', notebooks: [{ pdf: f.target, hash: digest(erased), name: 'Script',
+    parent: { id: parentId, rootId }, pages: [{ width: 200, height: 100 }] }] }), error => error.notWritten && /differs from the checked/.test(error.message));
+  assert.equal(writes, 0);
+  rmSync(join(library, 'Attachments'), { recursive: true }); mkdirSync(join(library, 'Attachments'));
   // The writer reports that it stopped before the write: the request is free again.
   assert.throws(() => startDirectImports(f.profile, [f.path], f.dependencies), error => error.notWritten && /version changed/.test(error.message));
   assert.deepEqual(loadSync(library).state.imports, []);
