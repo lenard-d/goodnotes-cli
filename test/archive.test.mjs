@@ -89,6 +89,40 @@ test('checks active archive pages and attachment bytes before a native import', 
   assert.throws(() => archiveImportInfo(empty.input), /no supported active/);
 });
 
+// A one-page notebook archive with replaced members. The filler compresses well, so the archive stays small.
+const sentinel = 'PRIVATE-NOTE-CONTENT';
+const large = () => Buffer.alloc(65 * 1024 * 1024, sentinel);
+function importable(context, members) {
+  const page = frame(field(54, Buffer.concat([field(1, documentId), field(2, note.slice('notes/'.length))])));
+  const { input } = fixture(context, Buffer.concat([titleEvent(30, 'Import test', 1), page]));
+  const root = join(input, '..');
+  for (const [path, bytes] of Object.entries(members)) writeFileSync(join(root, path), bytes);
+  if (Object.keys(members).length) execFileSync('/usr/bin/zip', ['-q', '-1', input, ...Object.keys(members)], { cwd: root });
+  return input;
+}
+
+test('hashes an attachment that is larger than the memory limit', context => {
+  const bytes = large();
+  const [result] = archiveImportInfo(importable(context, { [attachment]: bytes })).attachments;
+  assert.equal(result.sha256, createHash('sha256').update(bytes).digest('hex'));
+});
+
+test('an error about a large or damaged archive is short and has no note content', context => {
+  const input = importable(context, { [eventIndex]: large() });
+  assert.throws(() => inspectArchive(input), error => {
+    assert.match(error.message, /larger than 64 MiB/);
+    assert(error.message.length < 600 && !error.message.includes(sentinel) && error.cause === undefined);
+    return true;
+  });
+  const stored = importable(context, {});
+  // Damages stored attachment bytes. The ZIP check must report the member, not its data.
+  execFileSync('/usr/bin/zip', ['-q', '-0', stored, attachment], { cwd: join(stored, '..') });
+  const bytes = readFileSync(stored), at = bytes.indexOf(attachmentBytes);
+  bytes[at + 1] ^= 1;
+  writeFileSync(stored, bytes);
+  assert.throws(() => archiveImportInfo(stored), error => /bad CRC|testing/i.test(error.message) && error.message.length < 600);
+});
+
 test('renames the highest revision and preserves all other bytes', (context) => {
   const { input, output } = fixture(context, events('Current notebook'));
   const original = readFileSync(input);
