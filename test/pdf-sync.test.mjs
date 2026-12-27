@@ -529,6 +529,17 @@ test('refuses a mirror changed while a conditional request is in progress', asyn
   assert.equal(result[0].action, 'invalid-backup');
 });
 
+test('status shows the saved automatic import rule and an explicit off state', async context => {
+  const { syncCommand } = await import('../lib/sync-commands.mjs');
+  const f = fixture(context), directory = f.profile.directory;
+  const status = async () => (await syncCommand(['status', directory], {}, {})).autoImport;
+  assert.equal(await status(), null);
+  await syncCommand(['auto-import', directory], { include: ['U01'], exclude: ['Abgabe'] }, {});
+  assert.deepEqual(await status(), { include: ['U01'], exclude: ['Abgabe'] });
+  await syncCommand(['auto-import', directory], { off: true }, {});
+  assert.equal(await status(), null);
+});
+
 test('connection file must be private and use HTTPS without URL credentials', context => {
   const f = fixture(context);
   const path = join(f.profile.directory, 'connection.json');
@@ -602,17 +613,6 @@ test('auto import writes matching PDFs only while Goodnotes is closed and rememb
   assert.match(autoImport(f.profile, f.dependencies, io)[0].reason, /already exists/);
   assert.deepEqual(autoImport(f.profile, f.dependencies, io), []);
   assert.equal(writes, 1);
-});
-
-test('status shows the saved automatic import rule and an explicit off state', async context => {
-  const { syncCommand } = await import('../lib/sync-commands.mjs');
-  const f = fixture(context), directory = f.profile.directory;
-  const status = async () => (await syncCommand(['status', directory], {}, {})).autoImport;
-  assert.equal(await status(), null);
-  await syncCommand(['auto-import', directory], { include: ['U01'], exclude: ['Abgabe'] }, {});
-  assert.deepEqual(await status(), { include: ['U01'], exclude: ['Abgabe'] });
-  await syncCommand(['auto-import', directory], { off: true }, {});
-  assert.equal(await status(), null);
 });
 
 test('retires a new binding whose notebook was deleted before it reached the vault', context => {
