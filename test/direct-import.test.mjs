@@ -90,3 +90,12 @@ test('item planner events get this Mac\'s trailer and the current schema version
   assert.equal(text(body, 12), '_actor');
   assert.equal(body.find(entry => entry.number === 15).value, 24n);
 });
+
+test('an import writes schema 24 in the fields that the compatibility check reads', async () => {
+  const { buildImportEvents } = await import('../lib/direct-import.mjs');
+  const { events } = buildImportEvents({ name: 'Script', parentId, rootId: parentId, actor: 'actor', replica: 1n,
+    pages: [{ width: 200, height: 100 }], fileSize: 1 });
+  const schemaFields = new Map([[2, 21], [6, 16], [10, 15], [30, 20], [54, 15]]);
+  assert.deepEqual(new Set(events.map(event => event.type)), new Set(schemaFields.keys()));
+  for (const event of events) assert.equal(fields(event.body).find(entry => entry.number === schemaFields.get(event.type)).value, 24n);
+});
