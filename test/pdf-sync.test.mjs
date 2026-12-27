@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -396,7 +396,8 @@ function crashedProfile(f, operation) {
   const aside = '.goodnotes-00000000-0000-4000-8000-000000000000.previous';
   f.profile.state.pending = { operation, documentId, before: digest(original), ...(operation === 'publish' && { after: digest(annotated) }), recovery: null, aside };
   saveSync(f.profile.directory, f.profile.state);
-  renameSync(f.target, join(f.target, '..', aside));
+  writeFileSync(join(f.target, '..', aside), original);
+  rmSync(f.target);
   return loadSync(f.profile.directory);
 }
 
