@@ -631,10 +631,12 @@ test('lost append reply keeps the attachment and the exact request across restar
     header.writeUInt32LE(key.length); header.writeUInt32LE(value.length, 4);
     return Buffer.concat([header, Buffer.from(key), value]);
   };
-  const page = bytesField(54, Buffer.concat([bytesField(12, 'actor'), integerField(13, 1n), integerField(15, 24n)]));
-  const snapshot = Buffer.concat([packet('globalVersion', Buffer.of(20)), packet('normalPriorityVersion', Buffer.of(1)),
-    packet('lowPriorityVersion', Buffer.of(20)), packet('agg', page),
-    ...Array.from({ length: 20 }, (_, i) => packet('local!' + (i + 1).toString(16).padStart(2, '0'), Buffer.from('agg')))]);
+  const page = schema => bytesField(54, Buffer.concat([bytesField(12, 'actor'), integerField(13, 1n), schema ? integerField(15, schema) : Buffer.alloc(0)]));
+  // The library has older events and one event from the installed app version.
+  const snapshotWith = newest => Buffer.concat([packet('globalVersion', Buffer.of(20)), packet('normalPriorityVersion', Buffer.of(1)),
+    packet('lowPriorityVersion', Buffer.of(20)), packet('agg', page(23n)), packet('newest', page(newest)),
+    ...Array.from({ length: 20 }, (_, i) => packet('local!' + (i + 1).toString(16).padStart(2, '0'), Buffer.from(i === 19 ? 'newest' : 'agg')))]);
+  let snapshot = snapshotWith(99n);
   let writes = 0, journal, accepted, failure = Object.assign(new Error('version changed'), { status: 3 });
   f.dependencies.validate = () => ({ pageCount: 1, pages: [{ width: 200, height: 100 }] });
   f.dependencies.directImport = (notebooks, onPlan) => directImport({ library, rocks: 'fake', notebooks, onPlan });
@@ -652,6 +654,16 @@ test('lost append reply keeps the attachment and the exact request across restar
   context.mock.method(child, 'spawnSync', () => ({ status: 1, stdout: '' }));
   syncBuiltinESMExports();
   context.after(() => { context.mock.restoreAll(); syncBuiltinESMExports(); });
+  // Unknown event schemas stop before any copy or write.
+  assert.throws(() => startDirectImports(f.profile, [f.path], f.dependencies), /event schema 99, and direct writes support 24/);
+  snapshot = snapshotWith(23n);
+  assert.throws(() => startDirectImports(f.profile, [f.path], f.dependencies), /event schema 23/);
+  snapshot = snapshotWith(undefined);
+  assert.throws(() => startDirectImports(f.profile, [f.path], f.dependencies), /unknown layout/);
+  assert.equal(writes, 0);
+  assert.deepEqual(readdirSync(join(library, 'Attachments')), []);
+  assert.deepEqual(loadSync(library).state.imports, []);
+  snapshot = snapshotWith(24n);
   // The writer reports that it stopped before the write: the request is free again.
   assert.throws(() => startDirectImports(f.profile, [f.path], f.dependencies), error => error.notWritten && /version changed/.test(error.message));
   assert.deepEqual(loadSync(library).state.imports, []);
