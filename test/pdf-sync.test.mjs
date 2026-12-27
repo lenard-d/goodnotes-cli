@@ -349,6 +349,82 @@ test('recovers publication interrupted before or after the file replacement', co
   assert.equal(recovered.state.pending, undefined);
 });
 
+// The profile uses real paths. The fixture target can go through a symbolic link such as /tmp.
+const vaultFile = f => join(f.profile.state.vault, f.path);
+
+// Runs `inject` once, directly before (or after) the first `method` call that touches `path`.
+async function interrupt(t, method, path, inject, { afterCall = false } = {}) {
+  const { default: fs } = await import('node:fs');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const real = fs[method];
+  const seen = { count: 0 };
+  t.mock.method(fs, method, (...args) => {
+    if (seen.count || !args.includes(path)) return real(...args);
+    seen.count++;
+    if (!afterCall) inject();
+    const result = real(...args);
+    if (afterCall) inject();
+    return result;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  return seen;
+}
+
+for (const operation of ['publish', 'delete']) test(`keeps an editor save at the ${operation} boundary`, async t => {
+  const f = fixture(t); f.link(); f.upload(annotated);
+  if (operation === 'delete') f.documents()[0].state = 'deleted';
+  runPDFSync(f.profile, f.dependencies); f.advance();
+  // The old code deletes with unlinkSync and replaces with renameSync, the new code always renames.
+  const save = () => writeFileSync(f.target, erased);
+  const seen = [await interrupt(t, 'unlinkSync', vaultFile(f), save), await interrupt(t, 'renameSync', vaultFile(f), save)];
+  const [entry] = runPDFSync(f.profile, f.dependencies).entries;
+  assert.equal(seen[0].count + seen[1].count, 1);
+  assert.equal(entry.action, 'hold');
+  assert.deepEqual(readFileSync(f.target), erased);
+  assert.throws(() => runPDFSync(loadSync(f.profile.directory), f.dependencies), /different vault PDF/);
+  assert.deepEqual(readFileSync(f.target), erased);
+  assert.deepEqual(readdirSync(join(f.profile.state.vault, 'BIO')), ['Script.pdf']);
+});
+
+for (const operation of ['publish', 'delete']) test(`restores the vault PDF after a crash inside the ${operation}`, async t => {
+  const f = fixture(t); f.link(); f.upload(annotated);
+  if (operation === 'delete') f.documents()[0].state = 'deleted';
+  runPDFSync(f.profile, f.dependencies); f.advance();
+  await interrupt(t, 'renameSync', vaultFile(f), () => { throw new Error('Simulated crash'); }, { afterCall: true });
+  runPDFSync(f.profile, f.dependencies);
+  assert.equal(existsSync(f.target), false);
+  const resumed = loadSync(f.profile.directory);
+  assert.match(resumed.state.pending.aside, /^\.goodnotes-/);
+  assert.equal(runPDFSync(resumed, f.dependencies).entries[0].action, operation === 'publish' ? 'published' : 'deleted');
+  assert.deepEqual(readdirSync(join(f.profile.state.vault, 'BIO')), operation === 'publish' ? ['Script.pdf'] : []);
+  if (operation === 'publish') assert.deepEqual(readFileSync(f.target), annotated);
+});
+
+test('keeps both versions when a new file appears while the old one is displaced', async t => {
+  const f = fixture(t); f.link(); f.upload(annotated);
+  runPDFSync(f.profile, f.dependencies); f.advance();
+  await interrupt(t, 'renameSync', vaultFile(f), () => writeFileSync(f.target, erased), { afterCall: true });
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'hold');
+  const resumed = loadSync(f.profile.directory);
+  assert.throws(() => runPDFSync(resumed, f.dependencies), /Both versions are kept/);
+  assert.deepEqual(readFileSync(f.target), erased);
+  assert.deepEqual(readFileSync(join(f.profile.state.vault, 'BIO', resumed.state.pending.aside)), original);
+});
+
+test('keeps a save that an editor wrote into the displaced file', async t => {
+  const f = fixture(t); f.link(); f.upload(annotated);
+  runPDFSync(f.profile, f.dependencies); f.advance();
+  const folder = join(f.profile.state.vault, 'BIO');
+  // The editor still has the old file open. Its save lands after the new PDF is in place.
+  await interrupt(t, 'linkSync', vaultFile(f), () => {
+    writeFileSync(join(folder, readdirSync(folder).find(name => name.endsWith('.previous'))), erased);
+  }, { afterCall: true });
+  assert.match(runPDFSync(f.profile, f.dependencies).entries[0].reason, /Both versions are kept/);
+  assert.deepEqual(readFileSync(f.target), annotated);
+  assert.deepEqual(readFileSync(join(folder, loadSync(f.profile.directory).state.pending.aside)), erased);
+});
+
 test('checks Git index changes and never commits or stages on behalf of sync', context => {
   const f = fixture(context); f.link(); f.upload(annotated);
   writeFileSync(f.target, erased); f.git('add', '--', f.path); writeFileSync(f.target, original);
