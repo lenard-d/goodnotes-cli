@@ -491,6 +491,18 @@ test('reuses a verified mirror on HTTP 304 and persists its server tag', async c
   assert.equal(result[0].sha256, digest(annotated));
 });
 
+test('a partial cache entry is repaired from the next complete download', async context => {
+  const f = fixture(context); f.link();
+  const connection = { server: new URL('https://example.invalid/'), username: 'user', password: 'secret', destination: 'Goodnotes' };
+  const cache = join(f.profile.directory, 'cache'), entry = join(cache, digest(annotated) + '.pdf');
+  mkdirSync(cache); writeFileSync(entry, annotated.subarray(0, 20));
+  const fetch = response => fetchPDFBackups(f.profile, connection, { validate, request: async () => response });
+  assert.equal((await fetch(new Response(annotated, { headers: { etag: '"one"' } })))[0].action, 'downloaded');
+  assert.equal(fileHash(entry), digest(annotated));
+  assert.equal((await fetch(new Response(null, { status: 304 })))[0].cached, true);
+  assert.deepEqual(readdirSync(cache), [digest(annotated) + '.pdf']);
+});
+
 test('downloads a changed server version after a conditional request', async context => {
   const f = fixture(context); f.link(); f.upload(annotated);
   f.profile.state.bindings[0].remote = { etag: '"old"', hash: digest(annotated) };
