@@ -823,6 +823,53 @@ test('a backup path that another notebook used before needs a review', async con
   assert.equal(planPDFSync(reloaded, f.dependencies).entries.find(entry => entry.path === second).action, 'unchanged');
 });
 
+for (const relinked of ['after a followed move', 'to another backup path', 'to another notebook']) test(`relink ${relinked} keeps the history of backup paths`, async context => {
+  const { followGoodnotesMoves } = await import('../lib/sync-renames.mjs');
+  const f = fixture(context); f.link(); f.upload(annotated); // The old PDF of the first notebook stays on the server.
+  const [first] = f.documents(), second = { ...first, id: otherId, name: 'Second', path: '/Courses/BIO/Second' };
+  const moved = { path: f.path, documentId, backup: 'Courses/BIO/Moved.pdf', reviewedBackup: true };
+  if (relinked === 'to another notebook') {
+    f.documents().push(second);
+    relinkPDF(f.profile, { ...moved, documentId: otherId, backup: 'Courses/BIO/Second.pdf' }, f.dependencies);
+    f.documents([{ ...second, id: parentId, path: '/Courses/BIO/Script' }, second]);
+  } else {
+    first.path = '/Courses/BIO/Moved';
+    if (relinked === 'after a followed move') {
+      f.dependencies.itemInfo = () => first;
+      followGoodnotesMoves(f.profile, f.dependencies);
+    }
+    relinkPDF(f.profile, moved, f.dependencies);
+    f.documents().push({ ...second, id: parentId, path: '/Courses/BIO/Script' });
+  }
+  // Another notebook takes the old path.
+  const target = 'BIO/Other.pdf';
+  writeFileSync(join(f.profile.state.vault, target), original);
+  f.git('add', '--', target); f.git('commit', '--quiet', '-m', 'Add other PDF');
+  bindPDF(f.profile, { path: target, documentId: parentId, backup: f.backup }, f.dependencies);
+  for (let cycle = 0; cycle < 3; cycle++) {
+    const entry = runPDFSync(loadSync(f.profile.directory), f.dependencies).entries.find(item => item.path === target);
+    assert.match(entry.reason, /used the backup path .* before/);
+    f.advance();
+  }
+  assert.deepEqual(readFileSync(join(f.profile.state.vault, target)), original);
+});
+
+test('a failed relink leaves the profile unchanged', context => {
+  const f = fixture(context); f.link();
+  const before = structuredClone(f.profile.state);
+  f.dependencies.validate = () => { throw new Error('Invalid PDF'); };
+  assert.throws(() => relinkPDF(f.profile, { path: f.path, documentId, backup: 'Courses/BIO/Other.pdf' }, f.dependencies), /Invalid PDF/);
+  assert.equal(JSON.stringify(f.profile.state), JSON.stringify(before));
+});
+
+test('a new notebook without a vault PDF is told only to rename', context => {
+  const f = fixture(context); f.link();
+  f.profile.state.formerBackups = [{ backup: 'Courses/BIO/New.pdf', documentId }];
+  f.documents().push({ ...f.documents()[0], id: otherId, name: 'New', path: '/Courses/BIO/New' });
+  const [hold] = discoverPDFs(f.profile, f.dependencies);
+  assert.match(hold.reason, /Rename this notebook in Goodnotes\.$/);
+});
+
 test('auto import writes matching PDFs only while Goodnotes is closed and remembers held files', async context => {
   const { autoImport } = await import('../lib/sync-commands.mjs');
   const f = fixture(context); f.documents([]);
