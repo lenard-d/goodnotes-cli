@@ -82,22 +82,27 @@ int main(int argc, char **argv) {
     uint32_t lengths[2];
     char key[256];
     char value[8192];
-    int count = 0;
-    for (;;) {
-        size_t received = fread(lengths, 1, sizeof(lengths), stdin);
-        if (received == 0 && feof(stdin)) break;
-        if (received != sizeof(lengths) || !lengths[0] || !lengths[1] ||
+    // The input starts with the number of records and must end after the last one. If the sender dies during
+    // the transfer, its pipe closes like a normal end, so only this number shows that records are missing.
+    uint32_t count = 0;
+    if (fread(&count, sizeof(count), 1, stdin) != 1 || !count) {
+        fprintf(stderr, "The batch has no record count. Nothing was written.\n");
+        writebatch_destroy(batch);
+        return NOT_WRITTEN;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        if (fread(lengths, 1, sizeof(lengths), stdin) != sizeof(lengths) || !lengths[0] || !lengths[1] ||
             lengths[0] > sizeof(key) || lengths[1] > sizeof(value) ||
             fread(key, 1, lengths[0], stdin) != lengths[0] ||
             fread(value, 1, lengths[1], stdin) != lengths[1]) {
-            fprintf(stderr, "Invalid lab record\n");
+            fprintf(stderr, "The batch is incomplete or invalid. Nothing was written.\n");
             writebatch_destroy(batch);
             return NOT_WRITTEN;
         }
         writebatch_put(batch, key, lengths[0], value, lengths[1]);
-        count++;
     }
-    if (!count) {
+    if (fgetc(stdin) != EOF || ferror(stdin)) {
+        fprintf(stderr, "The batch has unexpected data after its last record. Nothing was written.\n");
         writebatch_destroy(batch);
         return NOT_WRITTEN;
     }
