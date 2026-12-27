@@ -63,6 +63,7 @@ function fixture(context) {
   const dependencies = { validate, now: () => now, checkParent() {},
     document: id => documents.find(document => document.id === id) ?? { id, state: 'unavailable' },
     folder: () => parent, documents: () => documents, descendants: () => documents,
+    notebooks: () => documents.filter(document => document.state === 'active' && document.documentType === 0),
     requestImport: () => { openCount++; },
   };
   const link = () => bindPDF(profile, { path, documentId, backup }, dependencies);
@@ -702,6 +703,54 @@ test('follows a notebook moved inside the Goodnotes folder and ignores moves out
   f.dependencies.itemInfo = () => ({ kind: 'document', path: '/Elsewhere/Script', rootId });
   assert.deepEqual(followGoodnotesMoves(f.profile, f.dependencies), []);
   assert.equal(f.profile.state.bindings[0].goodnotesPath, '/Courses/BIO/Wiederholung/Script');
+});
+
+for (const discover of [true, false]) test(`a move onto another notebook's path publishes nothing (discovery ${discover ? 'on' : 'off'})`, async context => {
+  const { followGoodnotesMoves } = await import('../lib/sync-renames.mjs');
+  const f = fixture(context); f.link(); f.upload(original);
+  const other = { ...f.documents()[0], id: otherId, name: 'Other', path: '/Courses/BIO/Other', backgroundHash: digest(erased) };
+  f.documents().push(other);
+  f.documents()[0].path = other.path;
+  f.dependencies.itemInfo = id => f.documents().find(document => document.id === id);
+  writeFileSync(join(f.profile.state.inbox, 'Courses/BIO/Other.pdf'), annotated);
+  assert.deepEqual(followGoodnotesMoves(f.profile, f.dependencies).map(entry => entry.action), ['goodnotes-move-hold']);
+  for (let cycle = 0; cycle < 3; cycle++) {
+    if (discover) assert(discoverPDFs(f.profile, f.dependencies).every(entry => entry.action === 'discovery-hold'));
+    assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'hold');
+    f.advance();
+  }
+  assert.deepEqual(readFileSync(f.target), original);
+  assert.equal(f.profile.state.bindings.length, 1);
+});
+
+test('a second notebook at a linked backup path stops the publication', context => {
+  const f = fixture(context); f.link(); f.upload(annotated);
+  runPDFSync(f.profile, f.dependencies); f.advance();
+  f.documents().push({ ...f.documents()[0], id: otherId });
+  assert.match(runPDFSync(f.profile, f.dependencies).entries[0].reason, /Two Goodnotes notebooks use the backup path/);
+  assert.deepEqual(readFileSync(f.target), original);
+  // A trashed notebook no longer writes backups.
+  f.documents()[1].state = 'deleted';
+  runPDFSync(f.profile, f.dependencies); f.advance();
+  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'published');
+});
+
+test('a backup path that another notebook used before needs a review', async context => {
+  const { followGoodnotesMoves } = await import('../lib/sync-renames.mjs');
+  const f = fixture(context); f.link(); f.upload(original);
+  f.dependencies.itemInfo = id => f.documents().find(document => document.id === id);
+  f.documents()[0].path = '/Courses/BIO/Renamed';
+  assert.equal(followGoodnotesMoves(f.profile, f.dependencies)[0].action, 'goodnotes-moved');
+  // The old backup of the first notebook is still at the path that the new notebook now uses.
+  f.documents().push({ ...f.documents()[0], id: otherId, name: 'New', path: '/Courses/BIO/Script' });
+  const second = 'BIO/Second.pdf';
+  writeFileSync(join(f.profile.state.vault, second), original);
+  const request = { path: second, documentId: otherId, backup: f.backup };
+  bindPDF(f.profile, request, f.dependencies);
+  const reloaded = loadSync(f.profile.directory);
+  assert.match(planPDFSync(reloaded, f.dependencies).entries[1].reason, /used the backup path .* before/);
+  relinkPDF(reloaded, { ...request, reviewedBackup: true }, f.dependencies);
+  assert.equal(planPDFSync(reloaded, f.dependencies).entries.find(entry => entry.path === second).action, 'unchanged');
 });
 
 test('auto import writes matching PDFs only while Goodnotes is closed and remembers held files', async context => {
