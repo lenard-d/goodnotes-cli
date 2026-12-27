@@ -436,6 +436,22 @@ test('a killed owner releases the profile, also when its PID is in use again', a
   assert.equal(await withSync(directory, () => 'ran'), 'ran');
 });
 
+test('an older version that takes the lock at the last moment wins with a clear message', async context => {
+  const { default: fs } = await import('node:fs');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const f = fixture(context), lock = join(f.profile.directory, 'lock');
+  const real = fs.renameSync;
+  context.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === lock) { mkdirSync(lock); writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid })); }
+    return real(from, to);
+  });
+  syncBuiltinESMExports();
+  context.after(() => { context.mock.restoreAll(); syncBuiltinESMExports(); });
+  await assert.rejects(withSync(f.profile.directory, () => assert.fail('Both versions run.')), /Another sync/);
+  assert.deepEqual(readdirSync(f.profile.directory).filter(name => name.startsWith('lock')), ['lock']);
+  assert.deepEqual(readdirSync(lock), ['owner.json']);
+});
+
 test('a crash while the lock owner is written does not block the profile', async context => {
   const { default: fs } = await import('node:fs');
   const { syncBuiltinESMExports } = await import('node:module');
