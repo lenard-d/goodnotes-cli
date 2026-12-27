@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static int marker, version;
 static char value;
@@ -18,6 +19,8 @@ void *rocksdb_writebatch_create(void) { return &marker; }
 void rocksdb_writebatch_put(void *p, const char *key, size_t k, const char *value, size_t v) { marker = value[0]; }
 void rocksdb_writebatch_destroy(void *p) {}
 void rocksdb_write(void *db, const void *p, void *batch, char **error) {
+    const char *delay = getenv("FAKE_ROCKS_DELAY");
+    if (delay) sleep((unsigned)atoi(delay));
     rewind(db);
     fputc(11, db);
     fseek(db, 0, SEEK_END);
