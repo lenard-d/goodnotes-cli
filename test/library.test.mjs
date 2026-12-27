@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -62,6 +62,22 @@ test('separates library roots and accepts a UUID for ambiguous folder names', co
   assert.deepEqual(library.list('/', 'root-b').map(item => item.id), ['FOLDER-B']);
   assert.deepEqual(library.list('folder-a').map(item => item.id).sort(), ['DOC-A', 'DOC-C']);
   assert.deepEqual(library.find('üBung/').map(item => item.path), ['/Courses/Übung~1~01']);
+});
+
+test('a folder lookup ignores a notebook with the same name', context => {
+  const { library, dir } = fixture(context);
+  assert.throws(() => library.folder('/Übungen/Blatt 1'), { code: ITEM_NOT_FOUND });
+  const copy = join(dir, 'copy.sqlite');
+  copyFileSync(join(dir, 'projection.sqlite'), copy);
+  const db = new DatabaseSync(copy);
+  db.exec("INSERT INTO folder_to_folder_items VALUES ('NOTEBOOK','FOLDER-C','ROOT-A','Blatt 1',1,'1',0,0)");
+  const find = () => { const current = new Library(copy); try { return current.folder('/Übungen/Blatt 1').id; } finally { current.close(); } };
+  assert.throws(find, { code: ITEM_NOT_FOUND });
+  db.exec("INSERT INTO folder_to_folder_items VALUES ('FOLDER-D','FOLDER-C','ROOT-A','Blatt 1',0,'2',NULL,0)");
+  assert.equal(find(), 'FOLDER-D');
+  db.exec("INSERT INTO folder_to_folder_items VALUES ('FOLDER-E','FOLDER-C','ROOT-A','Blatt 1',0,'3',NULL,0)");
+  assert.throws(find, /Ambiguous/);
+  db.close();
 });
 
 test('lists distinct local global identities without selecting one', context => {
