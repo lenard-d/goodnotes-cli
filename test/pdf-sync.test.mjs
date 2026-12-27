@@ -697,12 +697,12 @@ test('lost append reply keeps the attachment and the exact request across restar
   const snapshot = Buffer.concat([packet('globalVersion', Buffer.of(20)), packet('normalPriorityVersion', Buffer.of(1)),
     packet('lowPriorityVersion', Buffer.of(20)), packet('agg', page),
     ...Array.from({ length: 20 }, (_, i) => packet('local!' + (i + 1).toString(16).padStart(2, '0'), Buffer.from('agg')))]);
-  let writes = 0, journal, accepted, stoppedChecks = 0, openAt = 0, events = [], failure = new Error('lost reply');
+  let buildFails = false, writes = 0, journal, accepted, stoppedChecks = 0, openAt = 0, events = [], failure = new Error('lost reply');
   f.dependencies.validate = () => ({ pageCount: 1, pages: [{ width: 200, height: 100 }] });
   f.dependencies.directImport = (notebooks, onPlan) => directImport({ library, rocks: 'fake', notebooks, onPlan });
   const exec = child.execFileSync;
   context.mock.method(child, 'execFileSync', (file, args, options) => {
-    if (file === '/usr/bin/xcrun') return Buffer.from('fake');
+    if (file === '/usr/bin/xcrun') { if (buildFails) throw new Error('invalid active developer path'); return Buffer.from('fake'); }
     if (!file.endsWith('/rocks-tool')) return exec(file, args, options);
     if (!options.input) return args[2] ? Buffer.concat(events.filter(([key]) => key.startsWith(args[2])).map(([key, value]) => packet(key, value))) : snapshot;
     assert.equal(args[2], '14');
@@ -730,11 +730,27 @@ test('lost append reply keeps the attachment and the exact request across restar
   }
   assert.equal(writes, 3);
   rmSync(join(library, 'Attachments/existing.pdf'));
+  // A failed helper build is also a sure refusal.
+  buildFails = true;
+  assert.throws(attempt, error => error.notWritten && /developer path/.test(error.message));
+  assert.deepEqual(loadSync(library).state.imports, []);
+  buildFails = false;
+  // At the first change to the library, the saved request already names the document and the attachment.
+  const { default: fs } = await import('node:fs');
+  const copy = fs.copyFileSync;
+  let atCopy;
+  context.mock.method(fs, 'copyFileSync', (source, target, ...rest) => {
+    atCopy = [loadSync(library).state.imports[0], target];
+    return copy(source, target, ...rest);
+  });
+  syncBuiltinESMExports();
   writes = 0;
   failure = new Error('lost reply');
   assert.throws(attempt, /sync status lists .*lost reply/);
   assert.equal(writes, 1);
   assert.equal(attachments().length, 1);
+  assert.equal(atCopy[0].documentId, journal.documentId);
+  assert.ok(atCopy[1].endsWith(atCopy[0].attachmentFile));
   assert.ok(accepted.includes(journal.documentId) && accepted.includes(journal.attachmentFile));
   assert.deepEqual(readFileSync(join(library, 'Attachments', journal.attachmentFile)), original);
   const resumed = loadSync(library);
@@ -747,7 +763,7 @@ test('lost append reply keeps the attachment and the exact request across restar
     hasDocumentEvents: documentId => hasDocumentEvents({ library, rocks: 'fake', documentId }) });
   assert.throws(release, /Cannot read the Goodnotes events/);
   events = [['globalVersion', Buffer.of(20)], [`agg!${journal.documentId}!15`, Buffer.of(1)]];
-  assert.throws(release, /Goodnotes has the notebook/);
+  assert.throws(release, /Goodnotes received the notebook .* not visible/);
   events.pop();
   stoppedChecks = 0; openAt = 2;
   assert.throws(release, /using the library/);
@@ -772,8 +788,9 @@ test('release keeps an import that Goodnotes knows or that cannot be checked', c
     return releaseImport(f.profile, f.path, { ...f.dependencies, hasDocumentEvents });
   };
   assert.throws(() => release(), /no pending import/);
-  assert.throws(() => release({ status: 'written', direct: true, documentId: otherId }), /not uncertain/);
+  assert.throws(() => release({ status: 'written', direct: true, documentId: otherId }), /was written. Open Goodnotes once/);
   assert.throws(() => release({ status: 'delivery-uncertain' }), /no saved document ID/);
+  assert.throws(() => release({ status: 'requested' }), /import the PDF there by hand/);
   assert.throws(() => release({ status: 'delivery-uncertain', direct: true, documentId }), /Goodnotes has the notebook/);
   assert.equal(f.profile.state.imports.length, 1);
 });
@@ -783,4 +800,50 @@ test('confirmed preflight refusal releases only the new request', context => {
   f.dependencies.directImport = () => { throw Object.assign(new Error('stopped check'), { notWritten: true }); };
   assert.throws(() => startDirectImports(f.profile, [f.path], f.dependencies), /stopped check/);
   assert.deepEqual(loadSync(f.profile.directory).state.imports, []);
+});
+
+test('a direct request is saved only with its planned IDs', context => {
+  const f = fixture(context); f.documents([]);
+  const saved = () => loadSync(f.profile.directory).state.imports;
+  f.dependencies.directImport = (_notebooks, onPlan) => {
+    assert.deepEqual(saved(), []); // A crash here leaves nothing to release.
+    onPlan([{ documentId: otherId, attachmentFile: 'file' }]);
+    assert.deepEqual(saved().map(item => [item.status, item.documentId, item.attachmentFile]), [['delivery-uncertain', otherId, 'file']]);
+    return [{ documentId: otherId }];
+  };
+  startDirectImports(f.profile, [f.path], f.dependencies);
+  assert.equal(saved()[0].status, 'written');
+});
+
+test('a failed state save before the write leaves no request behind', context => {
+  const f = fixture(context); f.documents([]);
+  f.dependencies.directImport = (_notebooks, onPlan) => {
+    chmodSync(f.profile.directory, 0o500);
+    try { onPlan([{ documentId: otherId, attachmentFile: 'file' }]); }
+    catch (error) { throw Object.assign(error, { notWritten: true }); }
+  };
+  try { assert.throws(() => startDirectImports(f.profile, [f.path], f.dependencies), /EACCES.*state could not be saved/); }
+  finally { chmodSync(f.profile.directory, 0o700); }
+  assert.deepEqual(loadSync(f.profile.directory).state.imports, []);
+});
+
+for (const status of ['delivery-uncertain', 'written']) test(`a deleted notebook with a ${status} import does not block other imports`, async context => {
+  const { autoImport } = await import('../lib/sync-commands.mjs');
+  const f = fixture(context); f.documents([]);
+  f.dependencies.directImport = (_notebooks, onPlan) => { onPlan([{ documentId: otherId, attachmentFile: 'file' }]); return [{ documentId: otherId }]; };
+  startDirectImports(f.profile, [f.path], f.dependencies);
+  delete f.dependencies.directImport;
+  f.profile.state.imports[0].status = status;
+  f.documents([{ id: otherId, rootId, parentId, state: 'deleted' }]);
+  f.dependencies.documents = () => []; // The folder lists only visible notebooks.
+  f.profile.state.autoImport = { include: [''], exclude: [] };
+  const later = 'BIO/Later.pdf', written = [];
+  writeFileSync(join(f.profile.state.vault, later), annotated);
+  const io = { inUse: () => false, writer: notebooks => { written.push(...notebooks.map(item => item.name)); return notebooks.map(() => ({ documentId })); } };
+  assert.match(reconcilePDFImports(f.profile, f.dependencies)[0].reason, /You deleted this imported notebook/);
+  autoImport(f.profile, f.dependencies, io);
+  assert.deepEqual(written, ['Later']); // The deleted one does not come back by itself.
+  const release = () => releaseImport(loadSync(f.profile.directory), f.path, { ...f.dependencies, hasDocumentEvents: () => true });
+  assert.match(release().detail, /deleted in Goodnotes/);
+  assert.deepEqual(loadSync(f.profile.directory).state.imports.map(item => item.path), [later]);
 });
