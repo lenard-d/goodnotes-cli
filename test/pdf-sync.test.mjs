@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { bindPDF, planPDFSync, reconcilePDFImports, relinkPDF, runPDFSync, startDirectImports, startPDFImport } from '../lib/pdf-sync.mjs';
+import { bindPDF, planPDFSync, reconcilePDFImports, releaseImport, relinkPDF, runPDFSync, startDirectImports, startPDFImport } from '../lib/pdf-sync.mjs';
 import { digest, fileHash, pdfValidator } from '../lib/sync-files.mjs';
 import { initSync, loadSync, saveSync, withSync } from '../lib/sync-store.mjs';
 import { fetchPDFBackups, readConnection, webdavRequest } from '../lib/sync-webdav.mjs';
@@ -700,7 +700,7 @@ test('retires a new binding whose notebook was deleted before it reached the vau
 });
 
 test('lost append reply keeps the attachment and the exact request across restart', async context => {
-  const { directImport } = await import('../lib/direct-import.mjs');
+  const { directImport, directItemPlan, hasDocumentEvents } = await import('../lib/direct-import.mjs');
   const { DatabaseSync } = await import('node:sqlite');
   const { bytesField, integerField } = await import('../lib/protobuf.mjs');
   const { default: child } = await import('node:child_process');
@@ -710,6 +710,15 @@ test('lost append reply keeps the attachment and the exact request across restar
   mkdirSync(join(library, 'Databases')); mkdirSync(join(library, 'Attachments'));
   const db = new DatabaseSync(join(library, 'Databases/projection.sqlite'));
   db.exec('CREATE TABLE settings(processedVersionNormalPriority, processedVersionLowPriority); INSERT INTO settings VALUES(1,20)');
+  db.exec(`CREATE TABLE user_identity(identity TEXT, isMe INTEGER, isGlobal INTEGER); INSERT INTO user_identity VALUES ('actor',1,1);
+    CREATE TABLE folders(id TEXT, name TEXT, position TEXT, deleted INTEGER DEFAULT 0, favourited INTEGER DEFAULT 0, color TEXT DEFAULT 'blue',
+      symbol TEXT DEFAULT 'none', folder_type INTEGER DEFAULT 0, lww_name BLOB, lww_position BLOB, lww_deleted BLOB, lww_favourited BLOB, lww_color BLOB, lww_symbol BLOB);
+    CREATE TABLE documents(id TEXT);
+    CREATE TABLE folder_to_folder_items(item_id TEXT, item_type INTEGER, parent_folder_id TEXT, root_folder_id TEXT, item_position TEXT,
+      deleted INTEGER DEFAULT 0, lww_parent_folder_id BLOB, lww_root_folder_id BLOB);
+    CREATE TABLE user_to_document_favourited(userIdentity TEXT, documentId TEXT, favourited INTEGER, lwwFavourited BLOB);
+    INSERT INTO folders(id,name,position) VALUES ('${parentId}','Courses','K');
+    INSERT INTO folder_to_folder_items(item_id,item_type,parent_folder_id,root_folder_id) VALUES ('${parentId}',0,'${rootId}','${rootId}');`);
   db.close();
   const packet = (key, value) => {
     const header = Buffer.alloc(8);
@@ -720,42 +729,90 @@ test('lost append reply keeps the attachment and the exact request across restar
   const snapshot = Buffer.concat([packet('globalVersion', Buffer.of(20)), packet('normalPriorityVersion', Buffer.of(1)),
     packet('lowPriorityVersion', Buffer.of(20)), packet('agg', page),
     ...Array.from({ length: 20 }, (_, i) => packet('local!' + (i + 1).toString(16).padStart(2, '0'), Buffer.from('agg')))]);
-  let writes = 0, journal, accepted, failure = Object.assign(new Error('version changed'), { status: 3 });
+  let writes = 0, journal, accepted, stoppedChecks = 0, openAt = 0, events = [], failure = new Error('lost reply');
   f.dependencies.validate = () => ({ pageCount: 1, pages: [{ width: 200, height: 100 }] });
   f.dependencies.directImport = (notebooks, onPlan) => directImport({ library, rocks: 'fake', notebooks, onPlan });
   const exec = child.execFileSync;
   context.mock.method(child, 'execFileSync', (file, args, options) => {
     if (file === '/usr/bin/xcrun') return Buffer.from('fake');
     if (!file.endsWith('/rocks-tool')) return exec(file, args, options);
-    if (!options.input) return snapshot;
+    if (!options.input) return args[2] ? Buffer.concat(events.filter(([key]) => key.startsWith(args[2])).map(([key, value]) => packet(key, value))) : snapshot;
     assert.equal(args[2], '14');
     writes++;
     accepted = options.input;
-    journal = loadSync(library).state.imports[0];
+    journal = loadSync(library).state.imports[0] ?? journal;
     throw failure;
   });
-  context.mock.method(child, 'spawnSync', () => ({ status: 1, stdout: '' }));
+  // Every call is one check that Goodnotes is stopped. Call number `openAt` finds it running.
+  context.mock.method(child, 'spawnSync', () => ({ status: 1, stdout: ++stoppedChecks === openAt ? 'p1\n' : '' }));
   syncBuiltinESMExports();
   context.after(() => { context.mock.restoreAll(); syncBuiltinESMExports(); });
   // A copy that differs from the checked PDF never reaches the writer.
   assert.throws(() => directImport({ library, rocks: 'fake', notebooks: [{ pdf: f.target, hash: digest(erased), name: 'Script',
     parent: { id: parentId, rootId }, pages: [{ width: 200, height: 100 }] }] }), error => error.notWritten && /differs from the checked/.test(error.message));
   assert.equal(writes, 0);
-  rmSync(join(library, 'Attachments'), { recursive: true }); mkdirSync(join(library, 'Attachments'));
-  // The writer reports that it stopped before the write: the request is free again.
-  assert.throws(() => startDirectImports(f.profile, [f.path], f.dependencies), error => error.notWritten && /version changed/.test(error.message));
-  assert.deepEqual(loadSync(library).state.imports, []);
+  assert.deepEqual(readdirSync(join(library, 'Attachments')), []);
+  const attempt = () => startDirectImports(f.profile, [f.path], f.dependencies);
+  const attachments = () => readdirSync(join(library, 'Attachments'));
+  writeFileSync(join(library, 'Attachments/existing.pdf'), 'keep');
+  // Repeated refusals before the write leave no copy, no request and no change to other attachments.
+  for (let run = 0; run < 3; run++) {
+    stoppedChecks = 0; openAt = 2; // Goodnotes opens after the copy.
+    assert.throws(attempt, error => error.notWritten && /using the library/.test(error.message));
+    openAt = 0;
+    failure = Object.assign(new Error('database is locked'), { status: 3 });
+    assert.throws(attempt, error => error.notWritten && /database is locked/.test(error.message));
+    assert.deepEqual(attachments(), ['existing.pdf']);
+    assert.deepEqual(loadSync(library).state.imports, []);
+  }
+  assert.equal(writes, 3);
+  rmSync(join(library, 'Attachments/existing.pdf'));
   writes = 0;
   failure = new Error('lost reply');
-  assert.throws(() => startDirectImports(f.profile, [f.path], f.dependencies), /lost reply/);
+  assert.throws(attempt, /sync status lists .*lost reply/);
   assert.equal(writes, 1);
-  assert.equal(readdirSync(join(library, 'Attachments')).length, 2);
+  assert.equal(attachments().length, 1);
   assert.ok(accepted.includes(journal.documentId) && accepted.includes(journal.attachmentFile));
   assert.deepEqual(readFileSync(join(library, 'Attachments', journal.attachmentFile)), original);
   const resumed = loadSync(library);
   assert.equal(resumed.state.imports[0].status, 'delivery-uncertain');
   startDirectImports(resumed, [f.path], f.dependencies);
   assert.equal(writes, 1);
+
+  // Only proof that the library has no event of this document frees the request.
+  const release = () => releaseImport(loadSync(library), f.path, { ...f.dependencies,
+    hasDocumentEvents: documentId => hasDocumentEvents({ library, rocks: 'fake', documentId }) });
+  assert.throws(release, /Cannot read the Goodnotes events/);
+  events = [['globalVersion', Buffer.of(20)], [`agg!${journal.documentId}!15`, Buffer.of(1)]];
+  assert.throws(release, /Goodnotes has the notebook/);
+  events.pop();
+  stoppedChecks = 0; openAt = 2;
+  assert.throws(release, /using the library/);
+  assert.equal(loadSync(library).state.imports.length, 1);
+  openAt = 0;
+  assert.equal(release().unusedAttachment, journal.attachmentFile);
+  assert.deepEqual(loadSync(library).state.imports, []);
+  assert.deepEqual(attachments(), [journal.attachmentFile]);
+
+  // An item command has no saved request, so its error must name the planned IDs.
+  assert.throws(() => directItemPlan({ library, rocks: 'fake', plan: { operations: [{ action: 'create-folder', name: 'New folder', parent: parentId }] } }), error => {
+    const id = /"id":"([0-9A-F-]{36})"/.exec(error.message)?.[1];
+    return !error.notWritten && Boolean(id) && accepted.includes(id);
+  });
+});
+
+test('release keeps an import that Goodnotes knows or that cannot be checked', context => {
+  const f = fixture(context);
+  const hasDocumentEvents = () => false;
+  const release = request => {
+    f.profile.state.imports = request ? [{ path: f.path, hash: digest(original), parentId, beforeIds: [], ...request }] : [];
+    return releaseImport(f.profile, f.path, { ...f.dependencies, hasDocumentEvents });
+  };
+  assert.throws(() => release(), /no pending import/);
+  assert.throws(() => release({ status: 'written', direct: true, documentId: otherId }), /not uncertain/);
+  assert.throws(() => release({ status: 'delivery-uncertain' }), /no saved document ID/);
+  assert.throws(() => release({ status: 'delivery-uncertain', direct: true, documentId }), /Goodnotes has the notebook/);
+  assert.equal(f.profile.state.imports.length, 1);
 });
 
 test('confirmed preflight refusal releases only the new request', context => {
