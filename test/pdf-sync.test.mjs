@@ -702,8 +702,47 @@ test('auto import writes matching PDFs only while Goodnotes is closed and rememb
   f.documents([{ id: documentId, rootId, parentId, state: 'active', kind: 'document', documentType: 0, name: 'Other',
     path: '/Courses/BIO/Other', pageCount: 1, backgroundHash: digest(original) }]);
   assert.match(autoImport(f.profile, f.dependencies, io)[0].reason, /already exists/);
-  assert.deepEqual(autoImport(f.profile, f.dependencies, io), []);
+  // The hold stays visible and is not checked again at once.
+  f.dependencies.documents = () => assert.fail('The held PDF must wait.');
+  assert.match(autoImport(f.profile, f.dependencies, io)[0].reason, /already exists/);
   assert.equal(writes, 1);
+});
+
+test('auto import retries a hold whose reason can go away and keeps a hold inside the file', async context => {
+  const { autoImport } = await import('../lib/sync-commands.mjs');
+  const f = fixture(context); f.documents([]);
+  f.profile.state.autoImport = { include: [''], exclude: [] };
+  let written = [];
+  const io = { inUse: () => false, writer: notebooks => { written = notebooks.map(item => item.name); return notebooks.map(() => ({ documentId: otherId })); } };
+  const rotated = 'BIO/Rotated.pdf';
+  writeFileSync(join(f.profile.state.vault, rotated), annotated);
+  f.dependencies.validate = path => ({ pageCount: 1, pages: [{ width: 1, height: 1, rotation: path.endsWith('Rotated.pdf') ? 90 : 0 }] });
+  const folder = f.dependencies.folder;
+  f.dependencies.folder = () => { throw new Error('database is locked'); };
+  const reasons = results => results.map(result => result.reason).sort();
+  const expected = [/rotated/, /database is locked/];
+  for (let cycle = 0; cycle < 2; cycle++) {
+    const seen = reasons(autoImport(f.profile, f.dependencies, io));
+    assert.equal(seen.length, 2);
+    assert(expected.every(pattern => seen.some(reason => pattern.test(reason))));
+  }
+  f.dependencies.folder = folder;
+  for (let step = 0; step < 60; step++) f.advance();
+  const profile = loadSync(f.profile.directory);
+  assert.deepEqual(autoImport(profile, f.dependencies, io).map(result => [result.action, result.path]),
+    [['direct-import-written', f.path], ['import-hold', rotated]]);
+  assert.deepEqual(written, ['Script']);
+});
+
+test('auto import checks a new copy together with the copies it already holds', async context => {
+  const { autoImport } = await import('../lib/sync-commands.mjs');
+  const f = fixture(context); f.documents([]);
+  f.profile.state.autoImport = { include: [''], exclude: [] };
+  const io = { inUse: () => false, writer: () => assert.fail('The writer must not run.') };
+  writeFileSync(join(f.profile.state.vault, 'BIO/Copy.pdf'), original);
+  assert.equal(autoImport(f.profile, f.dependencies, io).length, 2);
+  writeFileSync(join(f.profile.state.vault, 'BIO/Third.pdf'), original);
+  assert.deepEqual(autoImport(f.profile, f.dependencies, io).map(result => result.action), Array(3).fill('import-hold'));
 });
 
 test('retires a new binding whose notebook was deleted before it reached the vault', context => {
