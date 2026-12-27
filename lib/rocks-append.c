@@ -2,17 +2,66 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define LOAD(name, result, ...) \
     result (*name)(__VA_ARGS__) = dlsym(library, "rocksdb_" #name); \
-    if (!name) { fprintf(stderr, "Missing RocksDB symbol: %s\n", #name); return 1; }
+    if (!name) { fprintf(stderr, "Missing RocksDB symbol: %s\n", #name); return LOAD_FAILED; }
+
+// Exit code for a refusal that certainly happened before the write.
+#define NOT_WRITTEN 3
+
+// Compares the stored globalVersion with the expected bytes in lowercase hex.
+#define LOAD_FAILED 0
+static int version_matches(void *library, void *database, const char *expected) {
+    LOAD(readoptions_create, void *, void);
+    LOAD(readoptions_destroy, void, void *);
+    LOAD(create_iterator, void *, void *, const void *);
+    LOAD(iter_seek, void, void *, const char *, size_t);
+    LOAD(iter_valid, unsigned char, const void *);
+    LOAD(iter_key, const char *, const void *, size_t *);
+    LOAD(iter_value, const char *, const void *, size_t *);
+    LOAD(iter_get_error, void, const void *, char **);
+    LOAD(iter_destroy, void, void *);
+    LOAD(free, void, void *);
+    static const char name[] = "globalVersion";
+    const size_t name_length = sizeof(name) - 1;
+    void *read_options = readoptions_create();
+    void *iterator = create_iterator(database, read_options);
+    int matches = 0;
+    iter_seek(iterator, name, name_length);
+    if (iter_valid(iterator)) {
+        size_t key_length, value_length;
+        const char *key = iter_key(iterator, &key_length);
+        const char *value = iter_value(iterator, &value_length);
+        matches = key_length == name_length && memcmp(key, name, name_length) == 0 &&
+            value_length > 0 && strlen(expected) == 2 * value_length;
+        for (size_t i = 0; matches && i < value_length; i++) {
+            char hex[3];
+            snprintf(hex, sizeof(hex), "%02x", (unsigned char)value[i]);
+            matches = memcmp(hex, expected + 2 * i, 2) == 0;
+        }
+    }
+    char *error = NULL;
+    iter_get_error(iterator, &error);
+    if (error) {
+        fprintf(stderr, "%s\n", error);
+        free(error);
+        matches = 0;
+    }
+    iter_destroy(iterator);
+    readoptions_destroy(read_options);
+    return matches;
+}
+#undef LOAD_FAILED
+#define LOAD_FAILED NOT_WRITTEN
 
 int main(int argc, char **argv) {
-    if (argc != 3) return 2;
+    if (argc != 3 && argc != 4) return 2;
     void *library = dlopen(argv[1], RTLD_NOW);
     if (!library) {
         fprintf(stderr, "%s\n", dlerror());
-        return 1;
+        return NOT_WRITTEN;
     }
     LOAD(options_create, void *, void);
     LOAD(options_set_create_if_missing, void, void *, unsigned char);
@@ -43,14 +92,14 @@ int main(int argc, char **argv) {
             fread(value, 1, lengths[1], stdin) != lengths[1]) {
             fprintf(stderr, "Invalid lab record\n");
             writebatch_destroy(batch);
-            return 1;
+            return NOT_WRITTEN;
         }
         writebatch_put(batch, key, lengths[0], value, lengths[1]);
         count++;
     }
     if (!count) {
         writebatch_destroy(batch);
-        return 1;
+        return NOT_WRITTEN;
     }
 
     void *options = options_create();
@@ -63,7 +112,17 @@ int main(int argc, char **argv) {
         fprintf(stderr, "%s\n", error ? error : "Cannot create lab database");
         if (error) free(error);
         writebatch_destroy(batch);
-        return 1;
+        return NOT_WRITTEN;
+    }
+    // Opening the database takes the RocksDB writer lock. A direct writer must still see the
+    // version it planned from, otherwise its keys would replace another writer's events.
+    // The isolated lab calls this tool without an expected version.
+    if (argc == 4 && !version_matches(library, database, argv[3])) {
+        fprintf(stderr, "The event version changed or is unreadable. Nothing was written.\n");
+        writebatch_destroy(batch);
+        close(database);
+        dlclose(library);
+        return NOT_WRITTEN;
     }
     void *write_options = writeoptions_create();
     writeoptions_set_sync(write_options, 1);

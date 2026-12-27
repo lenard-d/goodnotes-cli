@@ -635,7 +635,7 @@ test('lost append reply keeps the attachment and the exact request across restar
   const snapshot = Buffer.concat([packet('globalVersion', Buffer.of(20)), packet('normalPriorityVersion', Buffer.of(1)),
     packet('lowPriorityVersion', Buffer.of(20)), packet('agg', page),
     ...Array.from({ length: 20 }, (_, i) => packet('local!' + (i + 1).toString(16).padStart(2, '0'), Buffer.from('agg')))]);
-  let writes = 0, journal, accepted;
+  let writes = 0, journal, accepted, failure = Object.assign(new Error('version changed'), { status: 3 });
   f.dependencies.validate = () => ({ pageCount: 1, pages: [{ width: 200, height: 100 }] });
   f.dependencies.directImport = (notebooks, onPlan) => directImport({ library, rocks: 'fake', notebooks, onPlan });
   const exec = child.execFileSync;
@@ -643,17 +643,23 @@ test('lost append reply keeps the attachment and the exact request across restar
     if (file === '/usr/bin/xcrun') return Buffer.from('fake');
     if (!file.endsWith('/rocks-tool')) return exec(file, args, options);
     if (!options.input) return snapshot;
+    assert.equal(args[2], '14');
     writes++;
     accepted = options.input;
     journal = loadSync(library).state.imports[0];
-    throw new Error('lost reply');
+    throw failure;
   });
   context.mock.method(child, 'spawnSync', () => ({ status: 1, stdout: '' }));
   syncBuiltinESMExports();
   context.after(() => { context.mock.restoreAll(); syncBuiltinESMExports(); });
+  // The writer reports that it stopped before the write: the request is free again.
+  assert.throws(() => startDirectImports(f.profile, [f.path], f.dependencies), error => error.notWritten && /version changed/.test(error.message));
+  assert.deepEqual(loadSync(library).state.imports, []);
+  writes = 0;
+  failure = new Error('lost reply');
   assert.throws(() => startDirectImports(f.profile, [f.path], f.dependencies), /lost reply/);
   assert.equal(writes, 1);
-  assert.equal(readdirSync(join(library, 'Attachments')).length, 1);
+  assert.equal(readdirSync(join(library, 'Attachments')).length, 2);
   assert.ok(accepted.includes(journal.documentId) && accepted.includes(journal.attachmentFile));
   assert.deepEqual(readFileSync(join(library, 'Attachments', journal.attachmentFile)), original);
   const resumed = loadSync(library);
