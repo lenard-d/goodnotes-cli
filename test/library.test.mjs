@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { Library, explainOpenError } from '../lib/library.mjs';
+import { ITEM_NOT_FOUND, Library, explainOpenError } from '../lib/library.mjs';
 
 function fixture(context) {
   const dir = mkdtempSync(join(tmpdir(), 'goodnotes-library-test-'));
@@ -57,7 +57,8 @@ function fixture(context) {
 
 test('separates library roots and accepts a UUID for ambiguous folder names', context => {
   const { library } = fixture(context);
-  assert.throws(() => library.list('/Courses'), /Ambiguous Goodnotes path/);
+  assert.throws(() => library.list('/Courses'), error => /Ambiguous Goodnotes path/.test(error.message) && error.code === undefined);
+  assert.throws(() => library.info('/Missing'), { code: ITEM_NOT_FOUND });
   assert.deepEqual(library.list('/', 'root-b').map(item => item.id), ['FOLDER-B']);
   assert.deepEqual(library.list('folder-a').map(item => item.id).sort(), ['DOC-A', 'DOC-C']);
   assert.deepEqual(library.find('üBung/').map(item => item.path), ['/Courses/Übung~1~01']);
