@@ -613,3 +613,58 @@ test('retires a new binding whose notebook was deleted before it reached the vau
   assert.equal(existsSync(n.target), false);
   assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'deleted');
 });
+
+test('lost append reply keeps the attachment and the exact request across restart', async context => {
+  const { directImport } = await import('../lib/direct-import.mjs');
+  const { DatabaseSync } = await import('node:sqlite');
+  const { bytesField, integerField } = await import('../lib/protobuf.mjs');
+  const { default: child } = await import('node:child_process');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const f = fixture(context); f.documents([]);
+  const library = f.profile.directory;
+  mkdirSync(join(library, 'Databases')); mkdirSync(join(library, 'Attachments'));
+  const db = new DatabaseSync(join(library, 'Databases/projection.sqlite'));
+  db.exec('CREATE TABLE settings(processedVersionNormalPriority, processedVersionLowPriority); INSERT INTO settings VALUES(1,20)');
+  db.close();
+  const packet = (key, value) => {
+    const header = Buffer.alloc(8);
+    header.writeUInt32LE(key.length); header.writeUInt32LE(value.length, 4);
+    return Buffer.concat([header, Buffer.from(key), value]);
+  };
+  const page = bytesField(54, Buffer.concat([bytesField(12, 'actor'), integerField(13, 1n), integerField(15, 24n)]));
+  const snapshot = Buffer.concat([packet('globalVersion', Buffer.of(20)), packet('normalPriorityVersion', Buffer.of(1)),
+    packet('lowPriorityVersion', Buffer.of(20)), packet('agg', page),
+    ...Array.from({ length: 20 }, (_, i) => packet('local!' + (i + 1).toString(16).padStart(2, '0'), Buffer.from('agg')))]);
+  let writes = 0, journal, accepted;
+  f.dependencies.validate = () => ({ pageCount: 1, pages: [{ width: 200, height: 100 }] });
+  f.dependencies.directImport = (notebooks, onPlan) => directImport({ library, rocks: 'fake', notebooks, onPlan });
+  const exec = child.execFileSync;
+  context.mock.method(child, 'execFileSync', (file, args, options) => {
+    if (file === '/usr/bin/xcrun') return Buffer.from('fake');
+    if (!file.endsWith('/rocks-tool')) return exec(file, args, options);
+    if (!options.input) return snapshot;
+    writes++;
+    accepted = options.input;
+    journal = loadSync(library).state.imports[0];
+    throw new Error('lost reply');
+  });
+  context.mock.method(child, 'spawnSync', () => ({ status: 1, stdout: '' }));
+  syncBuiltinESMExports();
+  context.after(() => { context.mock.restoreAll(); syncBuiltinESMExports(); });
+  assert.throws(() => startDirectImports(f.profile, [f.path], f.dependencies), /lost reply/);
+  assert.equal(writes, 1);
+  assert.equal(readdirSync(join(library, 'Attachments')).length, 1);
+  assert.ok(accepted.includes(journal.documentId) && accepted.includes(journal.attachmentFile));
+  assert.deepEqual(readFileSync(join(library, 'Attachments', journal.attachmentFile)), original);
+  const resumed = loadSync(library);
+  assert.equal(resumed.state.imports[0].status, 'delivery-uncertain');
+  startDirectImports(resumed, [f.path], f.dependencies);
+  assert.equal(writes, 1);
+});
+
+test('confirmed preflight refusal releases only the new request', context => {
+  const f = fixture(context); f.documents([]);
+  f.dependencies.directImport = () => { throw Object.assign(new Error('stopped check'), { notWritten: true }); };
+  assert.throws(() => startDirectImports(f.profile, [f.path], f.dependencies), /stopped check/);
+  assert.deepEqual(loadSync(f.profile.directory).state.imports, []);
+});
