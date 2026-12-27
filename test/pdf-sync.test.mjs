@@ -87,7 +87,7 @@ test('discovery keeps different revisions and ambiguous paths', context => {
   assert.match(discoverPDFs(f.profile, f.dependencies)[0].reason, /different revision/);
   writeFileSync(f.target, original);
   f.documents().push({ ...f.documents()[0], id: otherId });
-  assert(discoverPDFs(f.profile, f.dependencies).every(entry => entry.action === 'discovery-hold'));
+  assert.deepEqual(discoverPDFs(f.profile, f.dependencies).map(entry => entry.action), ['discovery-hold', 'discovery-hold']);
   assert.equal(f.profile.state.bindings.length, 0);
 });
 
@@ -474,6 +474,20 @@ test('WebDAV transfer encodes names, checks PDF bytes, and never leaks credentia
   assert.equal(fileHash(join(f.profile.state.inbox, f.backup)), digest(annotated));
   const missing = await fetchPDFBackups(f.profile, connection, { validate, request: async () => new Response(null, { status: 404 }) });
   assert.equal(missing[0].action, 'waiting-backup');
+});
+
+test('WebDAV transfer encodes every special character of a backup name', async context => {
+  const f = fixture(context);
+  // Goodnotes writes a slash inside a title as ~1. It must stay one path segment.
+  const backup = 'Courses/BIO/Übung 50% #1 😀~1Teil?.pdf';
+  bindPDF(f.profile, { path: f.path, documentId, backup }, f.dependencies);
+  const connection = { server: new URL('https://example.invalid/dav/'), username: 'user', password: 'secret', destination: 'My Backup' };
+  const [result] = await fetchPDFBackups(f.profile, connection, { validate, request: async url => {
+    assert.equal(url.href, 'https://example.invalid/dav/My%20Backup/Courses/BIO/%C3%9Cbung%2050%25%20%231%20%F0%9F%98%80~1Teil%3F.pdf');
+    return new Response(annotated);
+  } });
+  assert.equal(result.action, 'downloaded');
+  assert.equal(fileHash(join(f.profile.state.inbox, backup)), digest(annotated));
 });
 
 test('reuses a verified mirror on HTTP 304 and persists its server tag', async context => {
