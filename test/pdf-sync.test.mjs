@@ -800,10 +800,51 @@ test('a second notebook at a linked backup path stops the publication', context 
   f.documents().push({ ...f.documents()[0], id: otherId });
   assert.match(runPDFSync(f.profile, f.dependencies).entries[0].reason, /Two Goodnotes notebooks use the backup path/);
   assert.deepEqual(readFileSync(f.target), original);
-  // A trashed notebook no longer writes backups.
-  f.documents()[1].state = 'deleted';
-  runPDFSync(f.profile, f.dependencies); f.advance();
-  assert.equal(runPDFSync(f.profile, f.dependencies).entries[0].action, 'published');
+  assert.match(runPDFSync(f.profile, f.dependencies).entries[0].reason, /Rename both/);
+});
+
+for (const other of ['never linked', 'linked elsewhere']) for (const end of ['renamed', 'deleted'])
+  test(`the hold for a shared path stays after the other notebook (${other}) is ${end}`, async context => {
+    const { followGoodnotesMoves } = await import('../lib/sync-renames.mjs');
+    const f = fixture(context); f.link(); f.upload(original);
+    // This link was reviewed earlier. The review must not excuse a later conflict.
+    f.profile.state.bindings[0].reviewedBackup = f.backup;
+    const [linked] = f.documents(), second = { ...linked, id: otherId, name: 'Second', path: '/Courses/BIO/Second' };
+    f.documents().push(second);
+    f.dependencies.itemInfo = id => f.documents().find(document => document.id === id);
+    if (other === 'linked elsewhere') {
+      writeFileSync(join(f.profile.state.vault, 'BIO/Second.pdf'), original);
+      bindPDF(f.profile, { path: 'BIO/Second.pdf', documentId: otherId, backup: 'Courses/BIO/Second.pdf' }, f.dependencies);
+    }
+    const cycle = () => {
+      const profile = loadSync(f.profile.directory);
+      const moves = followGoodnotesMoves(profile, f.dependencies);
+      f.advance();
+      return { moves, entry: runPDFSync(profile, f.dependencies).entries.find(item => item.path === f.path) };
+    };
+    saveSync(f.profile.directory, f.profile.state);
+    second.path = linked.path; // Both use one path, and Goodnotes backs up the other notebook there.
+    f.upload(annotated);
+    assert.match(cycle().entry.reason, /Two Goodnotes notebooks/);
+    if (end === 'renamed') second.path = '/Courses/BIO/Elsewhere'; else second.state = 'deleted';
+    for (let run = 0; run < 3; run++) assert.match(cycle().entry.reason, /used the backup path .* before/);
+    assert.deepEqual(readFileSync(f.target), original);
+    // A new path of its own ends the hold.
+    linked.path = '/Courses/BIO/Renamed';
+    writeFileSync(join(f.profile.state.inbox, 'Courses/BIO/Renamed.pdf'), erased);
+    assert.equal(cycle().moves.find(item => item.path === f.path).action, 'goodnotes-moved');
+    assert.equal(cycle().entry.action, 'published');
+    assert.deepEqual(readFileSync(f.target), erased);
+  });
+
+test('a review after the conflict frees the shared path', context => {
+  const f = fixture(context); f.link(); f.upload(original);
+  f.documents().push({ ...f.documents()[0], id: otherId });
+  planPDFSync(f.profile, f.dependencies);
+  f.documents().pop();
+  assert.equal(planPDFSync(f.profile, f.dependencies).entries[0].action, 'hold');
+  relinkPDF(f.profile, { path: f.path, documentId, backup: f.backup, reviewedBackup: true }, f.dependencies);
+  assert.equal(planPDFSync(loadSync(f.profile.directory), f.dependencies).entries[0].action, 'unchanged');
 });
 
 test('a backup path that another notebook used before needs a review', async context => {
