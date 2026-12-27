@@ -645,7 +645,7 @@ test('lost append reply keeps the attachment and the exact request across restar
   const snapshotWith = newest => Buffer.concat([packet('globalVersion', Buffer.of(20)), packet('normalPriorityVersion', Buffer.of(1)),
     packet('lowPriorityVersion', Buffer.of(20)), packet('agg', page(23n)), packet('newest', page(newest)),
     ...Array.from({ length: 20 }, (_, i) => packet('local!' + (i + 1).toString(16).padStart(2, '0'), Buffer.from(i === 19 ? 'newest' : 'agg')))]);
-  let snapshot = snapshotWith(99n);
+  let snapshot = snapshotWith(24n);
   let writes = 0, journal, accepted, stoppedChecks = 0, openAt = 0, events = [], failure = new Error('lost reply');
   f.dependencies.validate = () => ({ pageCount: 1, pages: [{ width: 200, height: 100 }] });
   f.dependencies.directImport = (notebooks, onPlan) => directImport({ library, rocks: 'fake', notebooks, onPlan });
@@ -664,16 +664,6 @@ test('lost append reply keeps the attachment and the exact request across restar
   context.mock.method(child, 'spawnSync', () => ({ status: 1, stdout: ++stoppedChecks === openAt ? 'p1\n' : '' }));
   syncBuiltinESMExports();
   context.after(() => { context.mock.restoreAll(); syncBuiltinESMExports(); });
-  // Unknown event schemas stop before any copy or write.
-  assert.throws(() => startDirectImports(f.profile, [f.path], f.dependencies), /event schema 99, and direct writes support 24/);
-  snapshot = snapshotWith(23n);
-  assert.throws(() => startDirectImports(f.profile, [f.path], f.dependencies), /event schema 23/);
-  snapshot = snapshotWith(undefined);
-  assert.throws(() => startDirectImports(f.profile, [f.path], f.dependencies), /unknown layout/);
-  assert.equal(writes, 0);
-  assert.deepEqual(readdirSync(join(library, 'Attachments')), []);
-  assert.deepEqual(loadSync(library).state.imports, []);
-  snapshot = snapshotWith(24n);
   const attempt = () => startDirectImports(f.profile, [f.path], f.dependencies);
   const attachments = () => readdirSync(join(library, 'Attachments'));
   writeFileSync(join(library, 'Attachments/existing.pdf'), 'keep');
@@ -689,6 +679,17 @@ test('lost append reply keeps the attachment and the exact request across restar
   }
   assert.equal(writes, 3);
   rmSync(join(library, 'Attachments/existing.pdf'));
+  // Unknown event schemas stop before any copy or write.
+  snapshot = snapshotWith(99n);
+  assert.throws(attempt, /event schema 99, and direct writes support 24/);
+  snapshot = snapshotWith(23n);
+  assert.throws(attempt, /event schema 23/);
+  snapshot = snapshotWith(undefined);
+  assert.throws(attempt, /unknown layout/);
+  assert.equal(writes, 3);
+  assert.deepEqual(readdirSync(join(library, 'Attachments')), []);
+  assert.deepEqual(loadSync(library).state.imports, []);
+  snapshot = snapshotWith(24n);
   writes = 0;
   failure = new Error('lost reply');
   assert.throws(attempt, /sync status lists .*lost reply/);
