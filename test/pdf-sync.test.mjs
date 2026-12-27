@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -388,18 +388,88 @@ for (const operation of ['publish', 'delete']) test(`keeps an editor save at the
   assert.deepEqual(readdirSync(join(f.profile.state.vault, 'BIO')), ['Script.pdf']);
 });
 
-for (const operation of ['publish', 'delete']) test(`restores the vault PDF after a crash inside the ${operation}`, async t => {
-  const f = fixture(t); f.link(); f.upload(annotated);
+// Leaves the state that a crash leaves on disk while the old PDF is displaced.
+function crashedProfile(f, operation) {
+  f.link(); f.upload(annotated);
   if (operation === 'delete') f.documents()[0].state = 'deleted';
   runPDFSync(f.profile, f.dependencies); f.advance();
-  await interrupt(t, 'renameSync', vaultFile(f), () => { throw new Error('Simulated crash'); }, { afterCall: true });
-  runPDFSync(f.profile, f.dependencies);
-  assert.equal(existsSync(f.target), false);
-  const resumed = loadSync(f.profile.directory);
-  assert.match(resumed.state.bindings[0].interrupted.aside, /^\.goodnotes-/);
+  const aside = '.goodnotes-00000000-0000-4000-8000-000000000000.previous';
+  f.profile.state.pending = { operation, documentId, before: digest(original), ...(operation === 'publish' && { after: digest(annotated) }), recovery: null, aside };
+  saveSync(f.profile.directory, f.profile.state);
+  renameSync(f.target, join(f.target, '..', aside));
+  return loadSync(f.profile.directory);
+}
+
+for (const operation of ['publish', 'delete']) test(`restores the vault PDF after a crash inside the ${operation}`, context => {
+  const f = fixture(context), resumed = crashedProfile(f, operation);
   assert.equal(runPDFSync(resumed, f.dependencies).entries[0].action, operation === 'publish' ? 'published' : 'deleted');
   assert.deepEqual(readdirSync(join(f.profile.state.vault, 'BIO')), operation === 'publish' ? ['Script.pdf'] : []);
   if (operation === 'publish') assert.deepEqual(readFileSync(f.target), annotated);
+});
+
+test('restores a displaced PDF although Goodnotes cannot be read', async context => {
+  const { syncCommand } = await import('../lib/sync-commands.mjs');
+  const f = fixture(context); crashedProfile(f, 'publish');
+  await assert.rejects(syncCommand(['run', f.profile.directory], {}, { store: join(f.profile.directory, 'missing'), app: '/nonexistent' }), /No Goodnotes database/);
+  assert.deepEqual(readFileSync(f.target), original);
+  assert.deepEqual(readdirSync(join(f.profile.state.vault, 'BIO')), ['Script.pdf']);
+});
+
+for (const [step, method] of [['write', 'writeFileSync'], ['link', 'linkSync']]) test(`the old PDF stays visible when the ${step} of the new one fails`, async t => {
+  const f = fixture(t); f.link(); f.upload(annotated);
+  runPDFSync(f.profile, f.dependencies); f.advance();
+  const { default: fs } = await import('node:fs');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const real = fs[method];
+  let failures = 0;
+  // Fails for the new vault PDF only. The link case also covers a file system without hard links.
+  t.mock.method(fs, method, (...args) => {
+    if (method === 'writeFileSync' ? Buffer.isBuffer(args[1]) && args[1].equals(annotated) : String(args[1]).endsWith('Script.pdf')) {
+      failures++;
+      throw Object.assign(new Error('Simulated failure'), { code: method === 'linkSync' ? 'ENOTSUP' : 'ENOSPC' });
+    }
+    return real(...args);
+  });
+  syncBuiltinESMExports();
+  const restore = () => { t.mock.restoreAll(); syncBuiltinESMExports(); };
+  t.after(restore);
+  for (let cycle = 0; cycle < 5; cycle++) {
+    assert.equal(runPDFSync(loadSync(f.profile.directory), f.dependencies).entries[0].action, 'hold');
+    assert.deepEqual(readFileSync(f.target), original);
+    assert.deepEqual(readdirSync(join(f.profile.state.vault, 'BIO')), ['Script.pdf']);
+  }
+  assert(failures >= 5);
+  restore();
+  assert.equal(runPDFSync(loadSync(f.profile.directory), f.dependencies).entries[0].action, 'published');
+  assert.deepEqual(readFileSync(f.target), annotated);
+});
+
+test('a held notebook does not erase the crash record of another notebook', context => {
+  const f = fixture(context), profile = crashedProfile(f, 'publish');
+  // The held notebook comes first in the list. Its file has an unexplained local edit.
+  const held = { path: 'BIO/Held.pdf', documentId: otherId, goodnotesPath: '/Courses/BIO/Held', backup: 'Courses/BIO/Held.pdf', hash: digest(original), status: 'active',
+    interrupted: { operation: 'publish', documentId: otherId, before: digest(original), after: digest(annotated), recovery: null, reason: 'Held earlier.' } };
+  writeFileSync(join(profile.state.vault, held.path), erased);
+  profile.state.bindings.unshift(held);
+  f.documents().push({ ...f.documents()[0], id: otherId, name: 'Held', path: held.goodnotesPath });
+  const entries = runPDFSync(profile, f.dependencies).entries;
+  assert.deepEqual(entries.map(entry => [entry.path, entry.action]), [[held.path, 'hold'], [f.path, 'published']]);
+  assert.deepEqual(readFileSync(f.target), annotated);
+  assert.deepEqual(readFileSync(join(profile.state.vault, held.path)), erased);
+  assert.deepEqual(readdirSync(join(profile.state.vault, 'BIO')), ['Held.pdf', 'Script.pdf']);
+});
+
+test('relink refuses while a hidden second version exists', context => {
+  const f = fixture(context), profile = crashedProfile(f, 'publish');
+  const hidden = join(profile.state.vault, 'BIO', profile.state.pending.aside);
+  writeFileSync(hidden, annotated.subarray(0, 30)); writeFileSync(f.target, erased);
+  assert.match(runPDFSync(profile, f.dependencies).entries[0].reason, /Both versions are kept/);
+  f.documents()[0].backgroundHash = digest(erased);
+  const relink = () => relinkPDF(profile, { path: f.path, documentId, backup: f.backup }, f.dependencies);
+  assert.throws(relink, error => error.message.includes(hidden));
+  assert(profile.state.bindings[0].interrupted);
+  rmSync(hidden);
+  assert.equal(relink().hash, digest(erased));
 });
 
 test('keeps both versions when a new file appears while the old one is displaced', async t => {
