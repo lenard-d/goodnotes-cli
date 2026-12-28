@@ -43,6 +43,9 @@ test('lists only read-only tools and answers tool calls', context => {
   const call = handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/call',
     params: { name: 'read_text', arguments: { document: '/Notiz' } } }, paths, 'test');
   assert.match(call.result.content[0].text, /## Seite 1\n\nPhoto Automat/u);
+  const search = handleMessage({ jsonrpc: '2.0', id: 5, method: 'tools/call',
+    params: { name: 'search', arguments: { query: 'automat', folder: '' } } }, paths, 'test');
+  assert.equal(JSON.parse(search.result.content[0].text).length, 1, 'an empty folder means no limit');
   const missing = handleMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call',
     params: { name: 'read_text', arguments: { document: '/Fehlt' } } }, paths, 'test');
   assert.equal(missing.result.isError, true);
