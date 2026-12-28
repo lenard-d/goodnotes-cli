@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -182,4 +183,32 @@ test('two profiles with the same folder leave the notes of the other one alone',
   assert.deepEqual([result.removed, result.held.map(entry => entry.path)], [[], [script]]);
   assert.equal(f.read(script), before);
   assert.equal(f.exists(sheet), true);
+});
+
+test('an edit saved while the new text is written to disk is kept', async context => {
+  const f = fixture(context);
+  await f.notes();
+  f.text(`UPDATE annotation_text_content SET text = 'Neu' WHERE page_id = 'S2'`);
+  const edited = f.read(script) + 'My addition\n', flush = fs.fsyncSync;
+  context.after(() => { context.mock.restoreAll(); syncBuiltinESMExports(); });
+  context.mock.method(fs, 'fsyncSync', fd => { writeFileSync(join(f.vault, script), edited); return flush(fd); });
+  syncBuiltinESMExports();
+  assert.deepEqual((await f.notes()).held.map(entry => entry.path), [script]);
+  assert.equal(f.read(script), edited);
+});
+
+test('removes only old temporary files of this tool from the notes folder', async context => {
+  const f = fixture(context);
+  await f.notes();
+  const id = '55555555-5555-4555-8555-555555555555', old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  const leftover = `Courses/Handschrift/Math/.goodnotes-${id}.tmp`;
+  const kept = [`Courses/Handschrift/Math/.goodnotes-${id.replace('5', '6')}.tmp`, `Courses/Handschrift/Math/.goodnotes-${id}.previous`,
+    'Courses/Handschrift/Math/.goodnotes-mine.tmp', `Courses/Math/.goodnotes-${id}.tmp`];
+  for (const path of [leftover, ...kept]) {
+    writeFileSync(join(f.vault, path), 'x');
+    if (path !== kept[0]) utimesSync(join(f.vault, path), old, old); // The first one is still being written.
+  }
+  await f.notes();
+  assert.equal(f.exists(leftover), false);
+  assert.ok(kept.every(path => f.exists(path)));
 });
