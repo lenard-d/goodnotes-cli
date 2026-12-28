@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -97,6 +97,8 @@ test('page_image returns only the requested page, complete with its handwriting'
   mkdirSync(scratch);
   process.env.TMPDIR = scratch;
   context.after(() => { if (usual === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = usual; });
+  mkdirSync(join(scratch, 'goodnotes-page-Ab12Cd'));
+  utimesSync(join(scratch, 'goodnotes-page-Ab12Cd'), 1, 1); // Left by a server that was stopped during a call.
   const [image, text] = f.call('/Skript', 1).content;
   assert.deepEqual([image.type, image.mimeType], ['image', 'image/png']);
   assert.deepEqual(JSON.parse(text.text), { name: 'Skript', path: '/Skript', page: 1, pageCount: 3, width: 784, height: 1568 });
@@ -108,8 +110,9 @@ test('page_image returns only the requested page, complete with its handwriting'
 });
 
 test('page_image keeps the size limit for a page full of detail', context => {
-  const [image] = fixture(context).call('/Skript', 3).content;
+  const [image, text] = fixture(context).call('/Skript', 3).content;
   assert.equal(image.mimeType, 'image/jpeg');
+  assert.match(JSON.parse(text.text).note, /no handwriting/);
   assert.ok(Buffer.from(image.data, 'base64').length <= 700_000);
 });
 
@@ -121,4 +124,8 @@ test('page_image refuses unknown pages and protected notebooks', context => {
     assert.match(result.content[0].text, /one page from 1 to 3/);
   }
   assert.match(f.call('/Geheim', 1).content[0].text, /unprotected/);
+  const db = new DatabaseSync(join(f.directory, 'projection.sqlite'));
+  db.exec(`DELETE FROM documents WHERE id = '${lockedId}'`);
+  db.close();
+  assert.match(f.call('/Geheim', 1).content[0].text, /no reliable state/);
 });
