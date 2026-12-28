@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { announce, checkFreshness, noteTime, warnAboutOldNotes } from '../lib/sync-freshness.mjs';
+import { announce, backupWarningCommand, checkFreshness, noteTime, warnAboutOldNotes } from '../lib/sync-freshness.mjs';
 import { initSync, saveSync } from '../lib/sync-store.mjs';
 
 const HOUR = 3_600_000, DAY = 24 * HOUR, start = Date.UTC(2026, 11, 1, 8);
@@ -128,6 +129,10 @@ test('reads the library and the mirror, keeps its record while the server is awa
   const sent = [];
   const check = (hours, action) => warnAboutOldNotes(profile, { transfers: [{ action, path: 'Courses/Blatt.pdf' }] },
     { store, now: () => start + hours * HOUR, notify: title => sent.push(title) });
+  assert.equal(await check(0, 'downloaded'), null, 'off by default');
+  assert.equal(existsSync(join(profile, 'freshness.json')), false);
+  const cli = (...args) => JSON.parse(execFileSync(join(import.meta.dirname, '..', 'goodnotes'), ['sync', 'backup-warning', profile, ...args], { encoding: 'utf8' }));
+  assert.deepEqual([cli(), cli('--on')], [{ enabled: false }, { enabled: true, late: [] }]);
   assert.deepEqual(await check(1, 'downloaded'), { late: [] });
   await check(20, 'waiting-server');
   await check(80, 'waiting-server');
@@ -137,8 +142,11 @@ test('reads the library and the mirror, keeps its record while the server is awa
   assert.deepEqual(sent, ['Goodnotes-Backup fehlt'], 'the saved record survives between runs');
   assert.equal(JSON.parse(readFileSync(join(profile, 'freshness.json'), 'utf8')).late.length, 1);
   assert.equal(await warnAboutOldNotes(profile, {}, { store }), null);
+  assert.equal((await backupWarningCommand(['backup-warning', profile], { on: true })).late.length, 1, 'a second --on keeps the record');
   rmSync(store, { recursive: true });
   assert.match((await check(83, 'downloaded')).error, /No Goodnotes database/);
+  assert.deepEqual(cli('--off'), { enabled: false });
+  assert.equal(await check(84, 'downloaded'), null);
 });
 
 test('a weekend with a closed iPad and days of only reading stay silent', () => {
