@@ -156,3 +156,30 @@ test('the CLI turns the notes on', context => {
     ['sync', 'notes', f.profile, '--folder', 'Courses/Handschrift', '--library', f.store], { encoding: 'utf8' });
   assert.equal(JSON.parse(output).written.length, 2);
 });
+
+test('keeps notes when only a part of the text index or no linked PDF is there', async context => {
+  const f = fixture(context);
+  await f.notes();
+  f.text(`DELETE FROM annotation_text_content WHERE page_id = 'S2'`);
+  assert.deepEqual((await f.notes()).removed, []);
+  f.state.bindings = [];
+  saveSync(f.profile, f.state);
+  assert.deepEqual((await f.notes()).removed, []);
+  assert.equal(f.exists(script) && f.exists(sheet), true);
+});
+
+test('two profiles with the same folder leave the notes of the other one alone', async context => {
+  const f = fixture(context);
+  await f.notes();
+  const before = f.read(script);
+  mkdirSync(join(f.vault, 'Other/Math'), { recursive: true });
+  mkdirSync(join(f.directory, 'inbox2'));
+  const other = initSync(join(f.directory, 'state2'), { vault: f.vault, inbox: join(f.directory, 'inbox2'), scope: 'Other' },
+    { kind: 'folder', id: parentId, rootId, path: '/Courses' });
+  other.state.bindings = [{ ...f.state.bindings[0], path: 'Other/Math/Skript 01.pdf' }];
+  saveSync(other.directory, other.state);
+  const result = await syncCommand(['notes', other.directory], { folder: 'Courses/Handschrift' }, { store: f.store });
+  assert.deepEqual([result.removed, result.held.map(entry => entry.path)], [[], [script]]);
+  assert.equal(f.read(script), before);
+  assert.equal(f.exists(sheet), true);
+});
