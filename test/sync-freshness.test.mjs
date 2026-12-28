@@ -23,12 +23,12 @@ function watcher(count = 1) {
   } };
 }
 
-test('warns once when handwriting has no new backup for a day', () => {
+test('warns once when handwriting has no new backup for three days', () => {
   const w = watcher();
   assert.deepEqual(w.at(0), []);
   w.notebook.writtenAt = start + 2 * HOUR;
-  assert.deepEqual([w.at(2), w.at(25)], [[], []]);
-  assert.deepEqual([w.at(26), w.at(27), w.at(100)], [['backup'], ['backup'], ['backup']]);
+  assert.deepEqual([w.at(2), w.at(73)], [[], []]);
+  assert.deepEqual([w.at(74), w.at(75), w.at(100)], [['backup'], ['backup'], ['backup']]);
   assert.equal(w.sent.length, 1);
   assert.match(w.sent[0][1], /Blatt 0\. Öffne Goodnotes auf dem iPad/);
   w.notebook.backup = { time: start + 101 * HOUR, hash: 'b' };
@@ -43,7 +43,7 @@ test('daily writing is silent while backups arrive and warns when they stop', ()
     w.notebook.backup = { time: start + (day * 24 + 1) * HOUR, hash: `b${day}` }; // An upload during the lecture.
     assert.deepEqual(w.at(day * 24 + 3), []);
   }
-  for (const hour of [242, 266]) { w.notebook.writtenAt = start + hour * HOUR; w.at(hour); }
+  for (const hour of [242, 266, 290, 314]) { w.notebook.writtenAt = start + hour * HOUR; w.at(hour); }
   assert.equal(w.sent.length, 1, 'new writing every day must not postpone the warning');
 });
 
@@ -55,19 +55,19 @@ test('a move, an untouched import and unreadable times stay silent, a new notebo
   Object.assign(imported, { backup: { time: null } });
   Object.assign(unreadable, { backup: { time: null }, writtenAt: null });
   Object.assign(created, { isNew: true, backup: { time: null } });
-  w.at(1); w.at(60);
+  w.at(1); w.at(80);
   assert.equal(w.sent.length, 1);
-  assert.match(w.sent[0][1], /Vault: Blatt 3\./);
+  assert.match(w.sent[0][1], /Backup: Blatt 3\./);
 });
 
-test('warns when the Mac never receives the writing of a changed backup', () => {
+test('records without a message when the Mac never receives the writing of a changed backup', () => {
   const w = watcher(2);
   w.at(0);
   for (const notebook of w.notebooks) notebook.backup = { time: start + 5 * HOUR, hash: 'b' };
   w.at(5);
   w.notebooks[1].writtenAt = start + 4 * HOUR; // iCloud delivered this one later.
   assert.deepEqual([w.at(30), w.at(76), w.at(77)], [[], [], ['mac']]);
-  assert.match(w.sent[0][1], /iPad: Blatt 0\. Öffne Goodnotes auf dem Mac/);
+  assert.equal(w.sent.length, 0);
   w.notebook.writtenAt = start + 4 * HOUR;
   assert.deepEqual(w.at(78), []);
 });
@@ -86,12 +86,12 @@ test('ignores a rebuild that touches most notebooks and bundles the rest', () =>
   const all = watcher(30);
   all.at(0);
   for (const notebook of all.notebooks) notebook.writtenAt = start + HOUR;
-  all.at(1); all.at(40);
+  all.at(1); all.at(80);
   assert.equal(all.sent.length, 0);
   const some = watcher(30);
   some.at(0);
   for (const notebook of some.notebooks.slice(0, 5)) notebook.writtenAt = start + HOUR;
-  some.at(1); some.at(40);
+  some.at(1); some.at(80);
   assert.equal(some.sent.length, 1);
   assert.match(some.sent[0][1], /Blatt 0, Blatt 1, Blatt 2 und 2 weitere/);
 });
@@ -130,13 +130,23 @@ test('reads the library and the mirror, keeps its record while the server is awa
     { store, now: () => start + hours * HOUR, notify: title => sent.push(title) });
   assert.deepEqual(await check(1, 'downloaded'), { late: [] });
   await check(20, 'waiting-server');
-  await check(30, 'waiting-server');
+  await check(80, 'waiting-server');
   assert.equal(sent.length, 0, 'no answer from the server is no proof');
-  assert.equal((await check(31, 'downloaded')).late[0].kind, 'backup');
-  await check(32, 'downloaded');
+  assert.equal((await check(81, 'downloaded')).late[0].kind, 'backup');
+  await check(82, 'downloaded');
   assert.deepEqual(sent, ['Goodnotes-Backup fehlt'], 'the saved record survives between runs');
   assert.equal(JSON.parse(readFileSync(join(profile, 'freshness.json'), 'utf8')).late.length, 1);
   assert.equal(await warnAboutOldNotes(profile, {}, { store }), null);
   rmSync(store, { recursive: true });
-  assert.match((await check(33, 'downloaded')).error, /No Goodnotes database/);
+  assert.match((await check(83, 'downloaded')).error, /No Goodnotes database/);
+});
+
+test('a weekend with a closed iPad and days of only reading stay silent', () => {
+  const w = watcher(2);
+  w.at(0);
+  w.notebook.writtenAt = start + 10 * HOUR;
+  for (let hour = 10; hour < 73; hour++) w.at(hour);
+  for (const notebook of w.notebooks) notebook.backup = { time: start + 73 * HOUR, hash: 'b' };
+  for (let hour = 73; hour < 240; hour++) w.at(hour);
+  assert.equal(w.sent.length, 0);
 });
