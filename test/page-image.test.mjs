@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { handleMessage } from '../lib/mcp.mjs';
 
-const documentId = '33333333-3333-4333-8333-333333333333', lockedId = '44444444-4444-4444-8444-444444444444';
+const documentId = '33333333-3333-4333-8333-333333333333', lockedId = '44444444-4444-4444-8444-444444444444', sketchId = '55555555-5555-4555-8555-555555555555';
 const page = number => `AAAAAAAA-0000-4000-8000-00000000000${number}`;
 const varint = value => { const out = []; do { out.push(value & 127 | (value > 127 ? 128 : 0)); value >>>= 7; } while (value); return Buffer.from(out); };
 const bytes = (number, value) => Buffer.concat([varint(number << 3 | 2), varint(value.length), value]);
@@ -23,6 +23,9 @@ function stroke(y) {
   const frame = execFileSync('/usr/bin/compression_tool', ['-encode', '-a', 'lz4'], { input: plain });
   return bytes(7, Buffer.concat([bytes(2, frame), bytes(4, Buffer.concat([float(1, 1), float(4, 1)]))]));
 }
+
+const end = (number, x, y) => bytes(number, bytes(1, Buffer.concat([float(1, x), float(2, y)])));
+const line = bytes(22, bytes(20, Buffer.concat([end(1, 20, 50), end(3, 180, 50)])));
 
 // A PDF with empty pages of 200 x 400 points. The third one is filled with noise.
 function pdf() {
@@ -56,16 +59,21 @@ function fixture(context) {
     CREATE TABLE attachments (id TEXT, path TEXT, available INTEGER);
     INSERT INTO attachments VALUES ('BG','BG',1);
     INSERT INTO templates VALUES ('T1','BG',1,200,400), ('T2','BG',2,200,400), ('T3','BG',3,200,400);
-    INSERT INTO folder_to_folder_items VALUES ('${documentId}','ROOT','ROOT','Skript',1,'1',0,0), ('${lockedId}','ROOT','ROOT','Geheim',1,'2',0,0);
-    INSERT INTO documents VALUES ('${documentId}',0,0), ('${lockedId}',1,0);
+    INSERT INTO folder_to_folder_items VALUES ('${documentId}','ROOT','ROOT','Skript',1,'1',0,0), ('${lockedId}','ROOT','ROOT','Geheim',1,'2',0,0),
+      ('${sketchId}','ROOT','ROOT','Skizze',1,'3',0,0);
+    INSERT INTO documents VALUES ('${documentId}',0,0), ('${lockedId}',1,0), ('${sketchId}',0,0);
     INSERT INTO pages VALUES ('${page(1)}','${documentId}','T1',0,'','001',0,NULL), ('${page(3)}','${documentId}','T2',0,'','002',0,NULL),
-      ('${page(5)}','${documentId}','T3',0,'','003',0,NULL), ('${page(7)}','${lockedId}','T1',0,'','001',0,NULL);`);
+      ('${page(5)}','${documentId}','T3',0,'','003',0,NULL), ('${page(7)}','${lockedId}','T1',0,'','001',0,NULL),
+      ('${page('A')}','${sketchId}','T1',0,'','001',0,NULL), ('${page('C')}','${sketchId}','T2',0,'','002',0,NULL);`);
   db.close();
   // The note group of a page has the next higher ID. Page 1 has a line at the top and page 2 one at the bottom.
   const group = number => page(number + 1), item = number => `BBBBBBBB-0000-4000-8000-00000000000${number}`;
   const records = [...[1, 3].map(number => [`d.${documentId}.${group(number)}`, Buffer.alloc(0)]),
     ...[[1, 100], [3, 300]].flatMap(([number, y]) => [[`${group(number)}.normal.${item(number)}.descriptor`, Buffer.from([9 << 3, 1])],
       [`${group(number)}.normal.${item(number)}.item`, stroke(y)]]),
+    // The sketch has a page with only a straight line and a page with only an item that cannot be drawn.
+    ...[['B', line], ['D', bytes(12, Buffer.from('?'))]].flatMap(([id, value]) => [[`d.${sketchId}.${page(id)}`, Buffer.alloc(0)],
+      [`${page(id)}.normal.${item(id)}.descriptor`, Buffer.from([9 << 3, 1])], [`${page(id)}.normal.${item(id)}.item`, value]]),
     [`${group(3)}.normal.${item(9)}.descriptor`, Buffer.from([9 << 3, 2])], [`${group(3)}.normal.${item(9)}.item`, bytes(12, Buffer.from('?'))],
   ].sort(([a], [b]) => a < b ? -1 : 1);
   const notes = join(directory, 'notes.db');
@@ -114,6 +122,12 @@ test('page_image keeps the size limit for a page full of detail', context => {
   assert.equal(image.mimeType, 'image/jpeg');
   assert.match(JSON.parse(text.text).note, /no handwriting/);
   assert.ok(Buffer.from(image.data, 'base64').length <= 700_000);
+});
+
+test('page_image calls a page empty only when nothing was written on it', context => {
+  const f = fixture(context), details = number => JSON.parse(f.call('/Skizze', number).content[1].text);
+  assert.equal(details(1).note, undefined, 'a straight line counts');
+  assert.deepEqual([details(2).note, details(2).missing], [undefined, { skippedItems: 1 }]);
 });
 
 test('page_image refuses unknown pages and protected notebooks', context => {
