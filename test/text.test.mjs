@@ -95,3 +95,13 @@ test('limits the search to a folder or notebook', context => {
   assert.equal(searchText(library, fts, 'graph', 50, { folder: '/Math/Blatt08' }).length, 1);
   assert.throws(() => searchText(library, fts, 'graph', 50, { folder: '/Fehlt' }), /not found/);
 });
+
+test('a phrase also matches other readings of its words', context => {
+  const { library, fts } = fixture(context);
+  const db = new DatabaseSync(fts);
+  db.exec(`INSERT INTO annotation_text_content VALUES (6, 'P1', 'vollständige┋vollständiger✢Indikation┋Induktion', 'primary')`);
+  db.close();
+  const pages = query => searchText(library, fts, query, 50, { candidates: 2 }).map(hit => hit.page);
+  assert.deepEqual(pages('"vollständige induktion"'), [1]);
+  assert.deepEqual(pages('"induktion vollständige"'), []);
+});
