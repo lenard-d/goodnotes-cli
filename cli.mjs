@@ -85,6 +85,8 @@ PDF sync
                                     Directly import unlinked vault PDFs; Goodnotes must be closed
   sync auto-import DIRECTORY --include FOLDER... [--exclude WORD]... | --off
                                     Let run and watch import matching new PDFs while Goodnotes is closed
+  sync notes DIRECTORY [--folder RELATIVE | --off]
+                                    Write recognized handwriting as searchable Markdown notes into the vault
   sync fetch DIRECTORY              Download linked backups with --connection PRIVATE.json
   sync run DIRECTORY                Verify imports and apply stable backups and explicit deletions
   sync watch DIRECTORY              Repeat run; default --interval 60 seconds
@@ -121,6 +123,7 @@ Options
   --backup RELATIVE  Backup PDF path relative to the inbox / WebDAV destination
   --connection FILE  Private JSON with server, username, password, and destination
   --interval N       Seconds between sync watch cycles
+  --folder RELATIVE  Vault folder for the notes of sync notes
   --help             Show this help
   --include-deleted  Include deleted outlines or pages in page-state
   --markdown         Print text as Markdown
@@ -132,7 +135,7 @@ Encode / in a name as ~1 and ~ as ~0. Put paths with spaces in quotes.`;
 const options = {
   app: { type: 'string' }, library: { type: 'string' }, root: { type: 'string' }, chromium: { type: 'string' },
   parent: { type: 'string' }, position: { type: 'string' },
-  runtime: { type: 'string' }, identity: { type: 'string' },
+  runtime: { type: 'string' }, identity: { type: 'string' }, folder: { type: 'string' },
   vault: { type: 'string' }, scope: { type: 'string' }, inbox: { type: 'string' },
   document: { type: 'string' }, backup: { type: 'string' }, connection: { type: 'string' }, interval: { type: 'string' },
   discover: { type: 'boolean' }, 'accept-goodnotes': { type: 'boolean' }, direct: { type: 'boolean' },
