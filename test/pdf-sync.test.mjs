@@ -10,7 +10,7 @@ import { initSync, loadSync, saveSync, withSync } from '../lib/sync-store.mjs';
 import { fetchPDFBackups, readConnection, webdavRequest } from '../lib/sync-webdav.mjs';
 import { ITEM_NOT_FOUND } from '../lib/library.mjs';
 import { discoverPDFs } from '../lib/sync-discovery.mjs';
-import { followVaultRenames } from '../lib/sync-renames.mjs';
+import { followGoodnotesMoves, followVaultRenames } from '../lib/sync-renames.mjs';
 
 const parentId = '11111111-1111-4111-8111-111111111111';
 const rootId = '22222222-2222-4222-8222-222222222222';
@@ -1219,7 +1219,7 @@ test('retires a new binding whose notebook was deleted before it reached the vau
 });
 
 test('lost append reply keeps the attachment and the exact request across restart', async context => {
-  const { directImport, directItemPlan, hasDocumentEvents } = await import('../lib/direct-import.mjs');
+  const { directImport, directItemPlan, hasDocumentEvents, UNSUPPORTED_FORMAT, unsupportedReason } = await import('../lib/direct-import.mjs');
   const { DatabaseSync } = await import('node:sqlite');
   const { bytesField, integerField } = await import('../lib/protobuf.mjs');
   const { default: child } = await import('node:child_process');
@@ -1292,6 +1292,8 @@ test('lost append reply keeps the attachment and the exact request across restar
   // Unknown event schemas stop before any copy or write.
   snapshot = snapshotWith(99n);
   assert.throws(attempt, /event schema 99, and direct writes support 24/);
+  assert.match(unsupportedReason({ library, rocks: 'fake' }), /event schema 99/);
+  assert.throws(attempt, error => error.code === UNSUPPORTED_FORMAT);
   snapshot = snapshotWith(23n);
   assert.throws(attempt, /event schema 23/);
   snapshot = snapshotWith(undefined);
@@ -1423,4 +1425,50 @@ for (const status of ['delivery-uncertain', 'written']) test(`a deleted notebook
   const release = () => releaseImport(loadSync(f.profile.directory), f.path, { ...f.dependencies, hasDocumentEvents: () => true });
   assert.match(release().detail, /deleted in Goodnotes/);
   assert.deepEqual(loadSync(f.profile.directory).state.imports.map(item => item.path), [later]);
+});
+
+test('backup paths use the names that Goodnotes Auto Backup writes', async () => {
+  const { backupPath } = await import('../lib/sync-backup-paths.mjs');
+  assert.equal(backupPath('/Courses/Notes/Report on energy & AI'), 'Courses/Notes/Report on energy - AI.pdf');
+  assert.equal(backupPath('/Courses/Tests (12~11)/a|b?c:d+e%f'), 'Courses/Tests (12-1)/a-b-c-d-e-f.pdf');
+  assert.equal(backupPath("/Courses/Übung, Teil 1 – it's/x_y.pdf"), "Courses/Übung, Teil 1 – it's/x_y.pdf.pdf");
+});
+
+test('an old binding with a replaced character gets the real backup path once', context => {
+  const f = fixture(context); f.link();
+  const [document] = f.documents(), [binding] = f.profile.state.bindings;
+  Object.assign(document, { name: 'A & B', path: '/Courses/BIO/A & B' });
+  Object.assign(binding, { goodnotesPath: document.path, backup: 'Courses/BIO/A & B.pdf' });
+  f.dependencies.itemInfo = () => document;
+  assert.deepEqual(followGoodnotesMoves(f.profile, f.dependencies),
+    [{ action: 'backup-path-corrected', path: binding.path, from: 'Courses/BIO/A & B.pdf', to: 'Courses/BIO/A - B.pdf' }]);
+  assert.equal(loadSync(f.profile.directory).state.bindings[0].backup, 'Courses/BIO/A - B.pdf');
+  assert.deepEqual(followGoodnotesMoves(f.profile, f.dependencies), []);
+  // A path that the user linked by hand stays.
+  binding.backup = 'Courses/BIO/Chosen.pdf';
+  assert.deepEqual(followGoodnotesMoves(f.profile, f.dependencies), []);
+});
+
+test('auto import checks the data format once per Goodnotes session and stops without a waiting PDF', async context => {
+  const { autoImport } = await import('../lib/sync-commands.mjs');
+  const f = fixture(context); f.documents([]);
+  f.profile.state.autoImport = { include: ['Nothing here'], exclude: [] };
+  let key = 'one', reason = null, checks = 0, open = false;
+  const io = { inUse: () => open, writer: () => assert.fail('The writer must not run.'),
+    format: { version: '8.0', key: () => key, reason: () => { checks++; if (reason instanceof Error) throw reason; return reason; } } };
+  const run = () => autoImport(f.profile, f.dependencies, io);
+  assert.deepEqual(run(), []); assert.deepEqual(run(), []);
+  assert.equal(checks, 1);
+  assert.equal(f.profile.state.importFormat.supported, true);
+  // While Goodnotes is open, nothing is read and the last answer stays.
+  key = 'two'; reason = 'schema 99'; open = true;
+  assert.deepEqual(run(), []); assert.equal(checks, 1);
+  open = false;
+  assert.deepEqual(run(), [{ action: 'import-hold', reason: 'schema 99', unsupportedFormat: true }]);
+  // A failed check keeps the stop. A later supported format ends it.
+  key = 'three'; reason = new Error('locked');
+  assert.equal(run()[0].reason, 'schema 99');
+  reason = null;
+  assert.deepEqual(run(), []);
+  assert.equal('reason' in f.profile.state.importFormat, false);
 });
