@@ -42,6 +42,9 @@ function fixture(context) {
       ('PAGE-A','DOC-A','TEMPLATE-A',0,'','001',0,X'0802'),
       ('PAGE-B','DOC-A','TEMPLATE-A',1,'','002',0,NULL),
       ('PAGE-C','DOC-C','TEMPLATE-A',0,'','001',0,NULL);
+    CREATE TABLE outlines (id TEXT, page_id TEXT, parent_outline_id TEXT, title TEXT, position TEXT, source INTEGER, deleted INTEGER,
+      outline_type BLOB, lww_title BLOB, lww_position BLOB, lww_parent_outline_id BLOB, lww_deleted BLOB, lww_outline_type BLOB);
+    INSERT INTO outlines (id, page_id, title, position, deleted) VALUES ('OUTLINE-A','PAGE-A','Open','1',0), ('OUTLINE-C','PAGE-C','Secret','1',0);
     INSERT INTO templates VALUES ('TEMPLATE-A','ATTACHMENT-A',5,600,400);
     INSERT INTO attachments VALUES ('ATTACHMENT-A','pdf.bin',1);
   `);
@@ -83,6 +86,12 @@ test('a folder lookup ignores a notebook with the same name', context => {
 test('lists distinct local global identities without selecting one', context => {
   const { library } = fixture(context);
   assert.deepEqual(library.identities().map(row => row.identity), ['local-a', 'local-b']);
+});
+
+test('keeps the outline of a protected notebook closed', context => {
+  const { library } = fixture(context);
+  assert.deepEqual(library.outlines('doc-a').map(row => row.title), ['Open']);
+  assert.throws(() => library.outlines('doc-c'), /password protected/);
 });
 
 test('matches a Unicode path and skips deleted pages', context => {

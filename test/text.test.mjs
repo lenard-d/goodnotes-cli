@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { Library } from '../lib/library.mjs';
 import { documentText, parseRecognized, searchText, textMarkdown } from '../lib/text.mjs';
 
-function fixture(context) {
+function fixture(context, change = '') {
   const dir = mkdtempSync(join(tmpdir(), 'goodnotes-text-test-'));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   const projection = new DatabaseSync(join(dir, 'projection.sqlite'));
@@ -26,6 +26,7 @@ function fixture(context) {
     INSERT INTO pages VALUES
       ('P2','DOC',NULL,0,'','002',0,NULL), ('P1','DOC',NULL,0,'','001',0,NULL), ('PX','DOC',NULL,1,'','003',0,NULL);
   `);
+  projection.exec(change);
   projection.close();
   const fts = new DatabaseSync(join(dir, 'fts.sqlite'));
   fts.exec(`
@@ -49,6 +50,15 @@ test('keeps the best guess, optional alternatives and line breaks, and drops noi
   assert.equal(parseRecognized('Temple┋Tomple┋temple✢Voice', 2), 'Temple|Tomple Voice');
   assert.equal(parseRecognized('a✢→✢b\nc✢①'), 'a b\nc');
   assert.equal(parseRecognized(null), '');
+});
+
+test('keeps the text of protected notebooks and of notebooks without a known state closed', context => {
+  for (const change of ['UPDATE documents SET passwordProtected = 1', 'DELETE FROM documents']) {
+    const { library, fts } = fixture(context, change);
+    assert.throws(() => documentText(library, fts, '/Math/Blatt08'), /password protected/);
+    assert.deepEqual(searchText(library, fts, 'graph'), []);
+    assert.throws(() => documentText(library, fts, '/Math'), /requires a document/);
+  }
 });
 
 test('reads recognized text per page in page order and skips deleted pages', context => {
