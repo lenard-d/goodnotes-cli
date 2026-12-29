@@ -183,6 +183,7 @@ async function main() {
     switch (command) {
       case 'sync':
         result = await syncCommand(args, values, { app, store });
+        if (result?.failure) process.exitCode = 1;
         break;
       case 'roots':
         requireCount(args, 0);
