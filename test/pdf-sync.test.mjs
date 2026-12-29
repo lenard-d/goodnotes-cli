@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -396,6 +396,76 @@ test('profile lock from a crashed process is replaced, a live or unknown owner s
 
   leaveLock(undefined);
   await assert.rejects(withSync(f.profile.directory, () => {}), /Another sync/);
+});
+
+test('two processes cannot reclaim the same stale lock', async context => {
+  const { default: fs } = await import('node:fs');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const f = fixture(context), directory = f.profile.directory;
+  const finished = execFileSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+  mkdirSync(join(directory, 'lock'));
+  writeFileSync(join(directory, 'lock/owner.json'), JSON.stringify({ pid: Number(finished) }));
+  let active = 0, peak = 0, second;
+  const hold = async () => { peak = Math.max(peak, ++active); await new Promise(resolve => setTimeout(resolve, 30)); active--; };
+  // The second sync starts after the first one has checked the dead owner and before it moves the lock.
+  const real = fs.renameSync;
+  context.mock.method(fs, 'renameSync', (from, to) => {
+    if (!second && from === join(directory, 'lock')) second = withSync(directory, hold).catch(error => error);
+    return real(from, to);
+  });
+  syncBuiltinESMExports();
+  context.after(() => { context.mock.restoreAll(); syncBuiltinESMExports(); });
+  await withSync(directory, hold);
+  const result = await second;
+  assert.equal(peak, 1);
+  assert.match(result.message, /Another sync/);
+});
+
+test('a killed owner releases the profile, also when its PID is in use again', async context => {
+  const f = fixture(context), directory = f.profile.directory;
+  const code = `import { withSync } from ${JSON.stringify(new URL('../lib/sync-store.mjs', import.meta.url).href)};
+    await withSync(${JSON.stringify(directory)}, () => new Promise(() => { process.stdout.write('ready'); setInterval(() => {}, 1000); }));`;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
+  context.after(() => child.kill('SIGKILL'));
+  await new Promise(resolve => child.stdout.once('data', resolve));
+  await assert.rejects(withSync(directory, () => {}), /Another sync/);
+  child.kill('SIGKILL');
+  await new Promise(resolve => child.once('exit', resolve));
+  const owner = join(directory, 'lock/owner.json');
+  writeFileSync(owner, JSON.stringify({ ...JSON.parse(readFileSync(owner, 'utf8')), pid: process.pid }));
+  assert.equal(await withSync(directory, () => 'ran'), 'ran');
+});
+
+test('an older version that takes the lock at the last moment wins with a clear message', async context => {
+  const { default: fs } = await import('node:fs');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const f = fixture(context), lock = join(f.profile.directory, 'lock');
+  const real = fs.renameSync;
+  context.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === lock) { mkdirSync(lock); writeFileSync(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid })); }
+    return real(from, to);
+  });
+  syncBuiltinESMExports();
+  context.after(() => { context.mock.restoreAll(); syncBuiltinESMExports(); });
+  await assert.rejects(withSync(f.profile.directory, () => assert.fail('Both versions run.')), /Another sync/);
+  assert.deepEqual(readdirSync(f.profile.directory).filter(name => name.startsWith('lock')), ['lock']);
+  assert.deepEqual(readdirSync(lock), ['owner.json']);
+});
+
+test('a crash while the lock owner is written does not block the profile', async context => {
+  const { default: fs } = await import('node:fs');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const f = fixture(context), directory = f.profile.directory;
+  const real = fs.writeFileSync;
+  context.mock.method(fs, 'writeFileSync', (path, ...rest) => {
+    if (String(path).endsWith('owner.json')) throw new Error('Simulated crash');
+    return real(path, ...rest);
+  });
+  syncBuiltinESMExports();
+  await assert.rejects(withSync(directory, () => {}), /Simulated crash/);
+  context.mock.restoreAll(); syncBuiltinESMExports();
+  assert.equal(await withSync(directory, () => 'ran'), 'ran');
+  assert.deepEqual(readdirSync(directory).filter(name => name.startsWith('lock')), []);
 });
 
 test('pending imports prevent duplicate requests and require a new ID and exact PDF background', context => {
