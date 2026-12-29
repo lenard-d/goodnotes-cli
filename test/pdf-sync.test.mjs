@@ -851,10 +851,12 @@ test('lost append reply keeps the attachment and the exact request across restar
     header.writeUInt32LE(key.length); header.writeUInt32LE(value.length, 4);
     return Buffer.concat([header, Buffer.from(key), value]);
   };
-  const page = bytesField(54, Buffer.concat([bytesField(12, 'actor'), integerField(13, 1n), integerField(15, 24n)]));
-  const snapshot = Buffer.concat([packet('globalVersion', Buffer.of(20)), packet('normalPriorityVersion', Buffer.of(1)),
-    packet('lowPriorityVersion', Buffer.of(20)), packet('agg', page),
-    ...Array.from({ length: 20 }, (_, i) => packet('local!' + (i + 1).toString(16).padStart(2, '0'), Buffer.from('agg')))]);
+  const page = schema => bytesField(54, Buffer.concat([bytesField(12, 'actor'), integerField(13, 1n), schema ? integerField(15, schema) : Buffer.alloc(0)]));
+  // The library has older events and one event from the installed app version.
+  const snapshotWith = (newest, event = page(newest)) => Buffer.concat([packet('globalVersion', Buffer.of(20)), packet('normalPriorityVersion', Buffer.of(1)),
+    packet('lowPriorityVersion', Buffer.of(20)), packet('agg', page(23n)), packet('newest', event),
+    ...Array.from({ length: 20 }, (_, i) => packet('local!' + (i + 1).toString(16).padStart(2, '0'), Buffer.from(i === 19 ? 'newest' : 'agg')))]);
+  let snapshot = snapshotWith(24n);
   let buildFails = false, writes = 0, journal, accepted, stoppedChecks = 0, openAt = 0, events = [], failure = new Error('lost reply');
   f.dependencies.validate = () => ({ pageCount: 1, pages: [{ width: 200, height: 100 }] });
   f.dependencies.directImport = (notebooks, onPlan) => directImport({ library, rocks: 'fake', notebooks, onPlan });
@@ -894,6 +896,24 @@ test('lost append reply keeps the attachment and the exact request across restar
   }
   assert.equal(writes, 3);
   rmSync(join(library, 'Attachments/existing.pdf'));
+  // Unknown event schemas stop before any copy or write.
+  snapshot = snapshotWith(99n);
+  assert.throws(attempt, /event schema 99, and direct writes support 24/);
+  snapshot = snapshotWith(23n);
+  assert.throws(attempt, /event schema 23/);
+  snapshot = snapshotWith(undefined);
+  assert.throws(attempt, /unknown layout/);
+  // Every event type of an import carries its schema in its own field.
+  for (const [type, field] of [[2, 21], [6, 16], [10, 15], [30, 20], [54, 15]]) {
+    snapshot = snapshotWith(0n, bytesField(type, integerField(field, 99n)));
+    assert.throws(attempt, /event schema 99/, `type ${type}`);
+    snapshot = snapshotWith(0n, bytesField(type, integerField(field + 1, 24n)));
+    assert.throws(attempt, new RegExp(`type ${type} has an unknown layout`));
+  }
+  assert.equal(writes, 3);
+  assert.deepEqual(readdirSync(join(library, 'Attachments')), []);
+  assert.deepEqual(loadSync(library).state.imports, []);
+  snapshot = snapshotWith(24n);
   // A failed helper build is also a sure refusal.
   buildFails = true;
   assert.throws(attempt, error => error.notWritten && /developer path/.test(error.message));
