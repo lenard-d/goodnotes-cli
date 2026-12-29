@@ -20,6 +20,7 @@ import { writeOutlinePlan } from './lib/outlines.mjs';
 import { inspectPages } from './lib/page-state.mjs';
 import { writePagePlan } from './lib/pages.mjs';
 import { syncCommand } from './lib/sync-commands.mjs';
+import { backupWarningCommand } from './lib/sync-freshness.mjs';
 import { documentText, searchText, textMarkdown } from './lib/text.mjs';
 import { serveMCP } from './lib/mcp.mjs';
 import { testWebLibrary } from './lib/web-lab.mjs';
@@ -91,6 +92,8 @@ PDF sync
   sync fetch DIRECTORY              Download linked backups with --connection PRIVATE.json
   sync run DIRECTORY                Verify imports and apply stable backups and explicit deletions
   sync watch DIRECTORY              Repeat run; default --interval 60 seconds
+  sync backup-warning DIRECTORY [--on | --off]
+                                    Let watch warn when handwriting has no backup; off by default
   Files are relative to the vault. Only linked PDFs within --scope can be changed.
   --connection PRIVATE.json adds WebDAV downloads to run/watch. No background job is installed.
 
@@ -141,7 +144,7 @@ const options = {
   vault: { type: 'string' }, scope: { type: 'string' }, inbox: { type: 'string' },
   document: { type: 'string' }, backup: { type: 'string' }, connection: { type: 'string' }, interval: { type: 'string' },
   discover: { type: 'boolean' }, 'accept-goodnotes': { type: 'boolean' }, direct: { type: 'boolean' },
-  include: { type: 'string', multiple: true }, exclude: { type: 'string', multiple: true }, off: { type: 'boolean' },
+  include: { type: 'string', multiple: true }, exclude: { type: 'string', multiple: true }, off: { type: 'boolean' }, on: { type: 'boolean' },
   json: { type: 'boolean' }, raw: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   'include-deleted': { type: 'boolean' },
   depth: { type: 'string' }, limit: { type: 'string' }, in: { type: 'string' },
@@ -187,6 +190,7 @@ async function main() {
   try {
     switch (command) {
       case 'sync':
+        if (args[0] === 'backup-warning') { result = await backupWarningCommand(args, values); break; }
         result = await syncCommand(args, values, { app, store });
         if (result?.failure) process.exitCode = 1;
         break;
