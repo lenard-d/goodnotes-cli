@@ -635,6 +635,37 @@ test('direct import falls back to the nearest Goodnotes folder and batches sever
   assert.throws(() => startPDFImport(f.profile, 'BIO/Blatt 1/Blatt 2.pdf', f.dependencies), /not found/);
 });
 
+test('a batch never writes two copies of one title or one content into a folder', context => {
+  const f = fixture(context); f.documents([]);
+  const add = (path, bytes) => { mkdirSync(join(f.profile.state.vault, path, '..'), { recursive: true }); writeFileSync(join(f.profile.state.vault, path), bytes); return path; };
+  const twin = add('BIO/Copy.pdf', original);
+  const first = add('BIO/A/Blatt.pdf', annotated), second = add('BIO/B/blatt.pdf', erased);
+  const control = add('BIO/Unique.pdf', pdf('Unique'));
+  f.dependencies.folder = path => {
+    if (path !== '/Courses/BIO') throw new Error(`Goodnotes item not found: ${path}`);
+    return { kind: 'folder', id: parentId, rootId, path };
+  };
+  const written = [];
+  f.dependencies.directImport = notebooks => { written.push(...notebooks.map(item => item.name)); return notebooks.map(() => ({ documentId: otherId })); };
+  const results = startDirectImports(f.profile, [f.path, twin, first, second, control], f.dependencies);
+  assert.deepEqual(written, ['Unique']);
+  assert.deepEqual(results.filter(item => item.action === 'import-hold').map(item => item.path), [f.path, twin, first, second]);
+  assert.match(results.find(item => item.path === first).reason, /BIO\/B\/blatt\.pdf/);
+  assert.deepEqual(loadSync(f.profile.directory).state.imports.map(item => item.path), [control]);
+  // The same check covers a request that waits from an earlier run.
+  const late = add('BIO/Late.pdf', pdf('Unique'));
+  assert.match(startDirectImports(f.profile, [late], f.dependencies)[0].reason, /Unique\.pdf/);
+  delete f.dependencies.directImport;
+  assert.throws(() => startPDFImport(f.profile, late, f.dependencies), /pending import of BIO\/Unique\.pdf/);
+});
+
+test('direct import finds an existing notebook by any of its source PDFs', context => {
+  const f = fixture(context);
+  Object.assign(f.documents()[0], { name: 'Other title', backgroundHash: null, backgroundHashes: [digest(annotated), digest(original)] });
+  f.dependencies.directImport = () => assert.fail('The writer must not run.');
+  assert.match(startDirectImports(f.profile, [f.path], f.dependencies)[0].reason, /already exists/);
+});
+
 test('a binding can move to another vault file of the same notebook', context => {
   const f = fixture(context); f.link();
   const better = 'BIO/BIO.S01 Script.pdf';
