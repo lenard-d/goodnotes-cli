@@ -722,6 +722,7 @@ test('lost append reply keeps the attachment and the exact request across restar
     if (file === '/usr/bin/xcrun') { if (buildFails) throw new Error('invalid active developer path'); return Buffer.from('fake'); }
     if (!file.endsWith('/rocks-tool')) return exec(file, args, options);
     if (!options.input) return args[2] ? Buffer.concat(events.filter(([key]) => key.startsWith(args[2])).map(([key, value]) => packet(key, value))) : snapshot;
+    assert.equal(args[2], '14');
     writes++;
     accepted = options.input;
     journal = loadSync(library).state.imports[0] ?? journal;
