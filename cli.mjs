@@ -183,7 +183,8 @@ async function main() {
 
   if (command === 'mcp') {
     requireCount(args, 0);
-    return serveMCP({ projection: join(databases, 'projection.sqlite'), text: join(databases, 'fts.sqlite') });
+    return serveMCP({ projection: join(databases, 'projection.sqlite'), text: join(databases, 'fts.sqlite'),
+      ink: { rocks, notes: join(databases, 'notes_main.db'), attachments: join(store, 'Attachments') } });
   }
 
   let result;
