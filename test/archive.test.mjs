@@ -101,6 +101,17 @@ function importable(context, members) {
   return input;
 }
 
+test('refuses unreadable schema metadata and reports a readable version as unverified', context => {
+  assert.throws(() => archiveImportInfo(importable(context, { 'schema.pb': Buffer.of(0xff) })), /unreadable schema metadata/);
+  assert.equal(archiveImportInfo(importable(context, { 'schema.pb': Buffer.of(8, 24) })).schema, 'readable, version not verified');
+  // Protobuf permits unknown fields, so they alone never stop an import.
+  const page = frame(field(54, Buffer.concat([field(1, documentId), field(2, note.slice('notes/'.length))])));
+  const extra = importable(context, { [eventIndex]: Buffer.concat([titleEvent(30, 'Import test', 1), page,
+    frame(Buffer.concat([field(1, documentId), field(999, 'new')]))]) });
+  const info = archiveImportInfo(extra);
+  assert.deepEqual([info.schema, info.pageCount, info.eventFields[999]], ['absent', 1, 1]);
+});
+
 test('hashes an attachment that is larger than the memory limit', context => {
   const bytes = large();
   const [result] = archiveImportInfo(importable(context, { [attachment]: bytes })).attachments;
