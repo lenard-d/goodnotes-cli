@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { failureAlert } from '../lib/sync-alerts.mjs';
+import { failureAlert, formatAlert, syncFailure } from '../lib/sync-alerts.mjs';
 
 test('notifies once after three failed cycles in a row and once when the sync recovers', () => {
   const sent = [];
@@ -46,4 +46,22 @@ test('an unstable connection does not flood the user', () => {
   // Changing errors stay below one failure per hour.
   const changing = simulate(24 * 60, minute => failed(`Error ${String.fromCharCode(65 + Math.floor(minute / 3) % 26)}${Math.floor(minute / 78)}`));
   assert(changing.length <= 24);
+});
+
+test('an unsupported Goodnotes format is announced at once, daily, and when it ends', () => {
+  const sent = [];
+  let hour = 0;
+  const alert = formatAlert({ notify: (title, message) => sent.push({ hour, title, message }), now: () => hour * 3600000 });
+  alert({ importFormat: { goodnotes: '7.2', supported: true } });
+  assert.equal(sent.length, 0);
+  for (; hour < 30; hour++) alert(hour % 5 ? { importFormat: { goodnotes: '8.0', supported: false } } : { ok: false });
+  assert.deepEqual(sent.map(item => item.hour), [1, 26]);
+  assert.match(sent[0].title, /Import gestoppt/); assert.match(sent[0].message, /8\.0/);
+  alert({ importFormat: { goodnotes: '8.0', supported: true } });
+  assert.match(sent[2].title, /Import läuft wieder/);
+});
+
+test('an unsupported format does not count as a failed sync', () => {
+  assert.equal(syncFailure({ autoImports: [{ action: 'import-hold', reason: 'schema', unsupportedFormat: true }] }), null);
+  assert.match(syncFailure({ autoImports: [{ action: 'import-hold', reason: 'other' }] }), /writer failed/);
 });
