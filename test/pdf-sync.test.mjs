@@ -8,6 +8,7 @@ import { bindPDF, planPDFSync, reconcilePDFImports, releaseImport, relinkPDF, ru
 import { digest, fileHash, pdfValidator } from '../lib/sync-files.mjs';
 import { initSync, loadSync, saveSync, withSync } from '../lib/sync-store.mjs';
 import { fetchPDFBackups, readConnection, webdavRequest } from '../lib/sync-webdav.mjs';
+import { ITEM_NOT_FOUND } from '../lib/library.mjs';
 import { discoverPDFs } from '../lib/sync-discovery.mjs';
 import { followVaultRenames } from '../lib/sync-renames.mjs';
 
@@ -621,7 +622,7 @@ test('direct import falls back to the nearest Goodnotes folder and batches sever
   const nested = join(f.profile.state.vault, 'BIO/Blatt 1'), second = 'BIO/Blatt 1/Blatt 1.pdf';
   mkdirSync(nested); writeFileSync(join(f.profile.state.vault, second), annotated);
   f.dependencies.folder = path => {
-    if (path !== '/Courses/BIO') throw new Error(`Goodnotes item not found: ${path}`);
+    if (path !== '/Courses/BIO') throw Object.assign(new Error(`Goodnotes item not found: ${path}`), { code: ITEM_NOT_FOUND });
     return { kind: 'folder', id: parentId, rootId, path };
   };
   let batch;
@@ -642,7 +643,7 @@ test('a batch never writes two copies of one title or one content into a folder'
   const first = add('BIO/A/Blatt.pdf', annotated), second = add('BIO/B/blatt.pdf', erased);
   const control = add('BIO/Unique.pdf', pdf('Unique'));
   f.dependencies.folder = path => {
-    if (path !== '/Courses/BIO') throw new Error(`Goodnotes item not found: ${path}`);
+    if (path !== '/Courses/BIO') throw Object.assign(new Error(`Goodnotes item not found: ${path}`), { code: ITEM_NOT_FOUND });
     return { kind: 'folder', id: parentId, rootId, path };
   };
   const written = [];
@@ -664,6 +665,27 @@ test('direct import finds an existing notebook by any of its source PDFs', conte
   Object.assign(f.documents()[0], { name: 'Other title', backgroundHash: null, backgroundHashes: [digest(annotated), digest(original)] });
   f.dependencies.directImport = () => assert.fail('The writer must not run.');
   assert.match(startDirectImports(f.profile, [f.path], f.dependencies)[0].reason, /already exists/);
+});
+
+test('direct import never redirects to a parent folder when the right folder is unclear', context => {
+  const f = fixture(context); f.documents([]);
+  const path = 'BIO/Ü😀/Script.pdf';
+  mkdirSync(join(f.profile.state.vault, 'BIO/Ü😀')); writeFileSync(join(f.profile.state.vault, path), annotated);
+  const parent = { kind: 'folder', id: parentId, rootId, path: '/Courses/BIO' };
+  f.dependencies.directImport = () => assert.fail('The writer must not run.');
+  const cases = [
+    [() => { throw new Error('Ambiguous Goodnotes path: /Courses/BIO/Ü😀.'); }, /Ambiguous/],
+    [() => { throw new Error('unable to open database file'); }, /unable to open/],
+    [() => ({ ...parent, kind: 'document' }), /not a folder/],
+    [() => ({ ...parent, rootId: otherId }), /not a folder in the synced/],
+  ];
+  for (const [child, reason] of cases) {
+    f.dependencies.folder = selector => selector === '/Courses/BIO' ? parent : child();
+    const [result] = startDirectImports(f.profile, [path], f.dependencies);
+    assert.equal(result.action, 'import-hold');
+    assert.match(result.reason, reason);
+  }
+  assert.deepEqual(loadSync(f.profile.directory).state.imports, []);
 });
 
 test('a binding can move to another vault file of the same notebook', context => {
