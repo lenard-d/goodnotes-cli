@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { appendInput } from '../lib/native.mjs';
+import { appendInput, HELPER_LIMIT, run } from '../lib/native.mjs';
 
 function build(t) {
   const dir = mkdtempSync(join(tmpdir(), 'append-'));
@@ -45,4 +45,21 @@ test('a stale second writer cannot change the first batch after exclusive open',
   }
   rmSync(db);
   assert.equal(append(69, ['0b']), 3);
+});
+
+test('a hanging writer is killed at its time limit, before it can write later', t => {
+  const { db, rocks, writer } = build(t);
+  writeFileSync(db, Buffer.of(10));
+  const input = appendInput([{ key: 'A', value: Buffer.of(65) }]);
+  const started = Date.now();
+  // The fake library waits inside the write, after the version check.
+  assert.throws(() => run(writer, [rocks, db, '0a'], { ...HELPER_LIMIT, timeout: 1500, input, stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, FAKE_ROCKS_DELAY: '4' } }), error => {
+    assert.match(error.message, /Stopped after 1.5 seconds/);
+    assert.equal(error.cause.signal, 'SIGKILL');
+    assert.notEqual(error.cause.status, 3); // Not a sure refusal.
+    return true;
+  });
+  execFileSync('/bin/sleep', [String(Math.max(0, 4.5 - (Date.now() - started) / 1000))]);
+  assert.deepEqual(readFileSync(db), Buffer.of(10));
 });

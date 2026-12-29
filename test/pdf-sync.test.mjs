@@ -723,6 +723,7 @@ test('lost append reply keeps the attachment and the exact request across restar
     if (!file.endsWith('/rocks-tool')) return exec(file, args, options);
     if (!options.input) return args[2] ? Buffer.concat(events.filter(([key]) => key.startsWith(args[2])).map(([key, value]) => packet(key, value))) : snapshot;
     assert.equal(args[2], '14');
+    assert.deepEqual([options.timeout, options.killSignal], [300000, 'SIGKILL']);
     writes++;
     accepted = options.input;
     journal = loadSync(library).state.imports[0] ?? journal;
@@ -762,8 +763,8 @@ test('lost append reply keeps the attachment and the exact request across restar
   });
   syncBuiltinESMExports();
   writes = 0;
-  failure = new Error('lost reply');
-  assert.throws(attempt, /sync status lists .*lost reply/);
+  failure = Object.assign(new Error('lost reply'), { code: 'ETIMEDOUT', signal: 'SIGKILL', status: null });
+  assert.throws(attempt, error => !error.notWritten && /sync status lists .*Stopped after 300 seconds/.test(error.message));
   assert.equal(writes, 1);
   assert.equal(attachments().length, 1);
   assert.equal(atCopy[0].documentId, journal.documentId);
