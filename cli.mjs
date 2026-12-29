@@ -80,6 +80,7 @@ PDF sync
   sync status DIRECTORY             Read bindings, import requests, and interrupted work
   sync import DIRECTORY VAULT_FILE  Request normal app import; its dialog still needs completion
                                     --direct writes the notebook into the stopped library instead
+  sync release DIRECTORY VAULT_FILE  Free an unconfirmed direct import after proof that nothing was written
   sync import-pending DIRECTORY --direct [--include FOLDER]... [--exclude WORD]...
                                     Directly import unlinked vault PDFs; Goodnotes must be closed
   sync auto-import DIRECTORY --include FOLDER... [--exclude WORD]... | --off
