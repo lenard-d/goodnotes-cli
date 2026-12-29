@@ -720,6 +720,23 @@ test('direct import writes the checked bytes when a source changes while the bat
   assert.deepEqual([result.action, result.path], ['direct-import-written', later]);
 });
 
+test('direct import waits while an existing notebook cannot be compared', context => {
+  const f = fixture(context);
+  const missing = { path: 'cloud.pdf', available: 0, firstSourcePage: 1, lastSourcePage: 1 };
+  Object.assign(f.documents()[0], { name: 'Other title', backgroundHash: null, backgroundHashes: [], uncheckedBackgrounds: [missing] });
+  let writes = 0;
+  f.dependencies.directImport = () => { writes++; return [{ documentId: otherId }]; };
+  const attempt = () => startDirectImports(f.profile, [f.path], f.dependencies)[0];
+  assert.match(attempt().reason, /Other title may already contain this PDF/);
+  // Goodnotes downloads the source. It is the same PDF.
+  Object.assign(f.documents()[0], { backgroundHashes: [digest(original)], uncheckedBackgrounds: [] });
+  assert.match(attempt().reason, /already exists/);
+  assert.equal(writes, 0);
+  // A notebook that uses page 2 of its source cannot contain this one-page PDF.
+  Object.assign(f.documents()[0], { backgroundHashes: [], uncheckedBackgrounds: [{ ...missing, lastSourcePage: 2 }] });
+  assert.equal(attempt().action, 'direct-import-written');
+});
+
 test('a binding can move to another vault file of the same notebook', context => {
   const f = fixture(context); f.link();
   const better = 'BIO/BIO.S01 Script.pdf';
