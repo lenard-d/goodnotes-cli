@@ -69,3 +69,39 @@ test('finds text in handwriting and text boxes with document path and page numbe
   assert.deepEqual(searchText(library, fts, 'uber'), [], 'an alternative alone is no hit');
   assert.throws(() => searchText(library, fts, '  '), /search text is required/);
 });
+
+test('finds pages with all words in any order, umlauts and quoted phrases', context => {
+  const { library, fts } = fixture(context);
+  const pages = (query, options) => searchText(library, fts, query, 50, options).map(hit => hit.page);
+  assert.deepEqual(pages('ÜBER induktion'), [1], 'words in another order and an upper-case umlaut');
+  assert.deepEqual(pages('baum lösung'), [2], 'handwriting and text box of one page');
+  assert.deepEqual(pages('induktion baum'), [], 'words on different pages');
+  assert.deepEqual(pages('"induktion über"'), [1]);
+  assert.deepEqual(pages('"über induktion"'), []);
+});
+
+test('can include other readings, marked and after the certain pages', context => {
+  const { library, fts } = fixture(context);
+  const db = new DatabaseSync(fts);
+  db.exec(`INSERT INTO annotation_text_content VALUES (5, 'P1', 'Baun┋Baum', 'primary')`);
+  db.close();
+  const hits = searchText(library, fts, 'baum', 50, { candidates: 2 });
+  assert.deepEqual(hits.map(hit => [hit.page, hit.uncertain]), [[2, undefined], [1, true]]);
+});
+
+test('limits the search to a folder or notebook', context => {
+  const { library, fts } = fixture(context);
+  assert.equal(searchText(library, fts, 'graph', 50, { folder: '/Math' }).length, 1);
+  assert.equal(searchText(library, fts, 'graph', 50, { folder: '/Math/Blatt08' }).length, 1);
+  assert.throws(() => searchText(library, fts, 'graph', 50, { folder: '/Fehlt' }), /not found/);
+});
+
+test('a phrase also matches other readings of its words', context => {
+  const { library, fts } = fixture(context);
+  const db = new DatabaseSync(fts);
+  db.exec(`INSERT INTO annotation_text_content VALUES (6, 'P1', 'vollständige┋vollständiger✢Indikation┋Induktion', 'primary')`);
+  db.close();
+  const pages = query => searchText(library, fts, query, 50, { candidates: 2 }).map(hit => hit.page);
+  assert.deepEqual(pages('"vollständige induktion"'), [1]);
+  assert.deepEqual(pages('"induktion vollständige"'), []);
+});

@@ -32,7 +32,8 @@ Library commands
   list [FOLDER]                     List children of a folder
   tree [FOLDER] [--depth N]          List items in nested folders
   find QUERY [--limit N]            Search item names
-  search QUERY [--limit N]          Search handwriting and text boxes recognized by Goodnotes
+  search QUERY [--in FOLDER]        Find pages with all words in handwriting and text boxes; quote a "phrase"
+                                    --candidates 3 also matches other readings of unclear handwriting
   text DOCUMENT [--markdown]        Read recognized handwriting per page; --candidates N shows alternatives
   info ITEM                         Show item and background details
   item-state ITEM                   Read metadata, local favorites, and trash state
@@ -127,7 +128,8 @@ Options
   --help             Show this help
   --include-deleted  Include deleted outlines or pages in page-state
   --markdown         Print text as Markdown
-  --candidates N     Show up to N recognition alternatives per word, separated by |
+  --in FOLDER        Limit search to a folder or notebook
+  --candidates N     Show or search up to N recognition alternatives per word, separated by |
 
 ITEM, FOLDER and DOCUMENT accept a Goodnotes path or item UUID.
 Encode / in a name as ~1 and ~ as ~0. Put paths with spaces in quotes.`;
@@ -142,7 +144,7 @@ const options = {
   include: { type: 'string', multiple: true }, exclude: { type: 'string', multiple: true }, off: { type: 'boolean' },
   json: { type: 'boolean' }, raw: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   'include-deleted': { type: 'boolean' },
-  depth: { type: 'string' }, limit: { type: 'string' },
+  depth: { type: 'string' }, limit: { type: 'string' }, in: { type: 'string' },
   markdown: { type: 'boolean' }, candidates: { type: 'string' }, 'skip-unsupported': { type: 'boolean' },
 };
 
@@ -209,8 +211,9 @@ async function main() {
         result = db().find(args[0], positiveInteger(values.limit, 50));
         break;
       case 'search':
-        requireCount(args, 1);
-        result = searchText(db(), textDatabase, args[0], positiveInteger(values.limit, 50));
+        requireCount(args, 1, Infinity);
+        result = searchText(db(), textDatabase, args.join(' '), positiveInteger(values.limit, 50),
+          { folder: values.in, candidates: positiveInteger(values.candidates, 1) });
         break;
       case 'text':
         requireCount(args, 1);
@@ -373,7 +376,9 @@ async function main() {
   if (!values.json && ['list', 'tree', 'find'].includes(command)) printItems(result);
   else if (command === 'text' && values.markdown) process.stdout.write(textMarkdown(result));
   else if (command === 'search' && !values.json) {
-    for (const hit of result) console.log(`${hit.document.path}\tSeite ${hit.page}\t${hit.excerpt}`);
+    for (const hit of result) console.log(`${hit.document.path}\tSeite ${hit.page}\t${hit.uncertain ? '(unsicher) ' : ''}${hit.excerpt}`);
+    if (!result.length) console.error(values.candidates ? 'No page found.' : 'No page found. Try --candidates 3 to include other readings of unclear handwriting.');
+    else if (result.length === positiveInteger(values.limit, 50)) console.error(`Showing the first ${result.length} pages. Use --limit N or --in FOLDER to change this.`);
   }
   else console.log(JSON.stringify(result, null, 2));
 }
