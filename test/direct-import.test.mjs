@@ -42,8 +42,16 @@ test('page positions sort in page order', () => {
   assert.deepEqual([...positions].sort(), positions);
 });
 
-test('refuses rotated pages and empty PDFs', () => {
-  assert.throws(() => buildImportEvents({ ...base, pages: [{ width: 1, height: 1, rotation: 90 }] }), /Rotated/);
+test('stores the size of rotated pages as shown', () => {
+  const pages = [0, 90, 180, 270].map(rotation => ({ width: 600, height: 800, rotation }));
+  const { events } = buildImportEvents({ ...base, pages });
+  const sizes = events.filter(event => event.type === 2).map(event => nested(fields(event.body), 8)
+    .map(entry => Math.round(entry.value.readFloatLE() * 6 / 11)));
+  assert.deepEqual(sizes, [[600, 800], [800, 600], [600, 800], [800, 600]]);
+});
+
+test('refuses unknown page rotations and empty PDFs', () => {
+  assert.throws(() => buildImportEvents({ ...base, pages: [{ width: 1, height: 1, rotation: 45 }] }), /unsupported rotation/);
   assert.throws(() => buildImportEvents({ ...base, pages: [] }), /at least one page/);
 });
 

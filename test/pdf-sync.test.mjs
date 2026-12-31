@@ -1179,11 +1179,11 @@ test('auto import retries a hold whose reason can go away and keeps a hold insid
   const io = { inUse: () => false, writer: notebooks => { written = notebooks.map(item => item.name); return notebooks.map(() => ({ documentId: otherId })); } };
   const rotated = 'BIO/Rotated.pdf';
   writeFileSync(join(f.profile.state.vault, rotated), annotated);
-  f.dependencies.validate = path => ({ pageCount: 1, pages: [{ width: 1, height: 1, rotation: path.endsWith('Rotated.pdf') ? 90 : 0 }] });
+  f.dependencies.validate = path => ({ pageCount: 1, pages: [{ width: 1, height: 1, rotation: path.endsWith('Rotated.pdf') ? 45 : 0 }] });
   const folder = f.dependencies.folder;
   f.dependencies.folder = () => { throw new Error('database is locked'); };
   const reasons = results => results.map(result => result.reason).sort();
-  const expected = [/rotated/, /database is locked/];
+  const expected = [/rotation/, /database is locked/];
   for (let cycle = 0; cycle < 2; cycle++) {
     const seen = reasons(autoImport(f.profile, f.dependencies, io));
     assert.equal(seen.length, 2);
