@@ -7,7 +7,7 @@ This is an unofficial tool. It relies on private Goodnotes data formats, which a
 ## Requirements
 
 - macOS with Goodnotes installed. Tested on Apple silicon.
-- Node.js 22.13 or later.
+- Node.js 22.18 or later. It runs the TypeScript sources directly, so there is no build step and nothing to install.
 - The macOS development tools (`xcode-select --install`) for reading events and rebuilding handwritten PDFs. The native test lab needs full Xcode.
 
 macOS protects the data of other apps. If a command reports `macOS blocked access to the Goodnotes library`, allow the app that runs it to access data from other apps in System Settings > Privacy & Security.
@@ -60,8 +60,10 @@ See the [write modes](PDF-SYNC.md#write-modes) for what each sync command change
 ## Tests
 
 ```sh
-node --disable-warning=ExperimentalWarning --test test/*.test.mjs
+npm test
 ```
+
+To check the types, install the compiler once with `npm install`, then run `npm run check`. The command-line tool itself has no dependencies.
 
 ## License
 

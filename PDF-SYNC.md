@@ -141,7 +141,7 @@ An `auto-import` rule also checks after each Goodnotes session whether direct wr
 1. Open Goodnotes on this Mac, wait until it is up to date, and save the values: `./goodnotes pages NOTEBOOK > /tmp/before.json`
 2. Let the Mac sleep. Write one word on one page of this notebook on the iPad and note the time. Close Goodnotes on the iPad after its upload.
 3. Wake the Mac an hour later. Open Goodnotes, wait until the word appears, and compare: `./goodnotes pages NOTEBOOK > /tmp/after.json; diff /tmp/before.json /tmp/after.json`
-4. Show the new `notesUpdatedAt` value as a time: `node -e 'import("./lib/sync-freshness.mjs").then(m => console.log(String(new Date(m.noteTime(Number(process.argv[1]), Date.now())))))' VALUE`
+4. Show the new `notesUpdatedAt` value as a time: `node -e 'import("./lib/sync-freshness.ts").then(m => console.log(String(new Date(m.noteTime(Number(process.argv[1]), Date.now())))))' VALUE`
 5. Open another page on the iPad without writing, wait for iCloud and compare again.
 
 The test is passed if only the written page changed, its value is the time of writing and not the time when the Mac woke up, and reading changed nothing. Then turn the check on:
@@ -223,7 +223,7 @@ Git recovery is local `git show RECOVERY_COMMIT:VAULT_FILE > RESTORED_FILE`. Che
 
 ## Checks and next acceptance steps
 
-Run `node --test test/*.test.mjs`. The PDF sync tests use real temporary Git repositories, valid PDF files, PDFKit parsing, and injected document and network states. They cover same-path publication, erasing handwriting through a later export, exact Git recovery, staged and external edits, explicit deletion, stale remote copies, relinking, interrupted work, locks, unsafe paths, invalid PDFs, ambiguous imports and hidden credentials. Added checks cover exact-source linking after page insertion, several stored backgrounds, conditional downloads, altered mirrors, recursive discovery, new-file creation without replacement, interrupted creation, reviewed revisions with exact Git recovery, and four-request transfer limits.
+Run `npm test`. The PDF sync tests use real temporary Git repositories, valid PDF files, PDFKit parsing, and injected document and network states. They cover same-path publication, erasing handwriting through a later export, exact Git recovery, staged and external edits, explicit deletion, stale remote copies, relinking, interrupted work, locks, unsafe paths, invalid PDFs, ambiguous imports and hidden credentials. Added checks cover exact-source linking after page insertion, several stored backgrounds, conditional downloads, altered mirrors, recursive discovery, new-file creation without replacement, interrupted creation, reviewed revisions with exact Git recovery, and four-request transfer limits.
 
 ## Run it as a background job
 
