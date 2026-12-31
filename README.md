@@ -48,6 +48,12 @@ claude mcp add --scope user goodnotes -- goodnotes mcp
 
 The MCP tools are read-only. An assistant that runs in the cloud receives the text and images it asks for.
 
+The [`goodnotes` skill](skills/goodnotes/SKILL.md) teaches an assistant the whole command-line tool: finding and reading notes, exporting, safe changes to the library, and diagnosing the PDF sync. To install it for Claude Code, link it from the repository directory:
+
+```sh
+ln -s "$PWD/skills/goodnotes" ~/.claude/skills/goodnotes
+```
+
 ## Is my library safe?
 
 - Read and export commands do not change your library.
